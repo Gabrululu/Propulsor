@@ -140,6 +140,14 @@ over loopback with the same `INTERNAL_API_KEY`. One Node process uses about
 110 MB, against about 250 MB for two. If the monitor's variables are missing,
 the server logs `Monitor not started` and keeps serving.
 
+**Missed payments.** If the Horizon stream drops, the monitor reconnects from
+the last payment it received, not from "now". On start it also checks each
+watched account's USDC payments from the last 15 minutes
+(`CATCH_UP_WINDOW_MINUTES`), so a redeploy or crash doesn't lose payments that
+arrived meanwhile. Payments already split are skipped: the contract rejects a
+second split of the same payment (#8) and the monitor logs `Payment was already
+split — skipping`.
+
 **As a separate service:**
 
 1. In Railway → **Add Service → GitHub Repo** (same repo)

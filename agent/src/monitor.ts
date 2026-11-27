@@ -42,6 +42,10 @@ const RPC_URL = process.env.RPC_URL ?? 'https://soroban-testnet.stellar.org';
 const CONTRACT_ID = SPLIT_CONTRACT_ID;
 const RECONNECT_DELAY_MS = 5_000;
 const WATCHLIST_REFRESH_MS = 60_000;
+// On start, payments this recent are checked, so a redeploy or crash doesn't
+// drop the ones that arrived while the process was down. Kept short so a
+// restart never splits money that arrived long before.
+const CATCH_UP_WINDOW_MS = Number(process.env.CATCH_UP_WINDOW_MINUTES ?? 15) * 60_000;
 
 const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY ?? '';
 const SUPABASE_URL = process.env.SUPABASE_URL ?? '';
@@ -146,19 +150,20 @@ async function isServerAuthorizedBy(user: string): Promise<boolean> {
 // network, so this can't be used to record money that never arrived.
 // ---------------------------------------------------------------------------
 
-async function requestSplit(
-  userPublicKey: string,
-  paymentId: string,
-): Promise<{ txHash: string; vaultBreakdown: Array<{ vaultId: number; balance: string }> }> {
+type SplitResult = { txHash: string; vaultBreakdown: Array<{ vaultId: number; balance: string }> };
+
+/** Resolves to null when the contract says this payment was already split. */
+async function requestSplit(userPublicKey: string, paymentId: string): Promise<SplitResult | null> {
   const response = await fetch(`${AGENT_SERVER_URL}/split`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${INTERNAL_API_KEY}` },
     body: JSON.stringify({ userPublicKey, paymentId }),
   });
+  if (response.status === 409) return null;
   if (!response.ok) {
     throw new Error(`Agent server returned ${response.status}: ${await response.text()}`);
   }
-  return response.json() as Promise<{ txHash: string; vaultBreakdown: Array<{ vaultId: number; balance: string }> }>;
+  return response.json() as Promise<SplitResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +180,8 @@ type HorizonPayment = {
   from: string;
   to: string;
   transaction_hash: string;
+  paging_token: string;
+  created_at: string;
 };
 
 function isUsdcPayment(payment: HorizonPayment): boolean {
@@ -187,8 +194,24 @@ function isUsdcPayment(payment: HorizonPayment): boolean {
   );
 }
 
+// Payments being handled or already handled by this process. The stream and
+// the catch-up can see the same payment; the contract would reject the second
+// split anyway (#8), this just avoids the extra work. Bounded.
+const handledPayments = new Set<string>();
+const MAX_HANDLED = 5_000;
+
+function claimPayment(id: string): boolean {
+  if (handledPayments.has(id)) return false;
+  handledPayments.add(id);
+  if (handledPayments.size > MAX_HANDLED) {
+    handledPayments.delete(handledPayments.values().next().value as string);
+  }
+  return true;
+}
+
 async function handlePayment(p: HorizonPayment) {
   if (!isUsdcPayment(p)) return; // ignore non-USDC, outgoing, or unwatched accounts
+  if (!claimPayment(p.id)) return;
 
   logSection('USDC PAYMENT DETECTED');
   log(`  From:    ${p.from}`);
@@ -210,6 +233,10 @@ async function handlePayment(p: HorizonPayment) {
 
     logSection('Requesting split from the agent server');
     const result = await requestSplit(p.to, p.id);
+    if (!result) {
+      log('  Payment was already split — skipping');
+      return;
+    }
 
     logSection('SPLIT EXECUTED SUCCESSFULLY');
     log(`  Contract txHash:  ${result.txHash}`);
@@ -250,32 +277,69 @@ async function handlePayment(p: HorizonPayment) {
   }
 }
 
-function startStream(): () => void {
+// Last payment the stream delivered. Reconnecting from here instead of "now"
+// keeps payments that arrive while the connection is down.
+let streamCursor = 'now';
+
+function startStream(): void {
   const server = new Horizon.Server(HORIZON_URL);
 
-  log('[stream] Watching all Stellar Testnet USDC payments, filtered against the live watchlist');
+  log(`[stream] Watching all Stellar Testnet USDC payments from cursor ${streamCursor}, filtered against the live watchlist`);
 
+  let stopped = false;
   const stopStream = server
     .payments()
-    .cursor('now')
+    .cursor(streamCursor)
     .stream({
       // Errors must not escape: an unhandled rejection would stop the process,
       // which is the agent server too when RUN_MONITOR=true.
       onmessage: (payment: unknown) => {
-        handlePayment(payment as HorizonPayment).catch((err) => {
+        const p = payment as HorizonPayment;
+        if (p.paging_token) streamCursor = p.paging_token;
+        handlePayment(p).catch((err) => {
           log(`[stream] Payment handling failed: ${err instanceof Error ? err.message : String(err)}`);
         });
       },
 
       onerror: (err: unknown) => {
+        if (stopped) return;
+        stopped = true;
         log(`[stream] Connection error: ${err instanceof Error ? err.message : String(err)}`);
-        log(`[stream] Reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
-        stopStream();
-        setTimeout(() => startStream(), RECONNECT_DELAY_MS);
+        log(`[stream] Reconnecting in ${RECONNECT_DELAY_MS / 1000}s from cursor ${streamCursor}...`);
+        (stopStream as () => void)();
+        setTimeout(startStream, RECONNECT_DELAY_MS);
       },
     });
+}
 
-  return stopStream as () => void;
+/**
+ * Checks each watched account's recent USDC payments, so payments that arrived
+ * while the process was down (redeploy, crash) still get split. Runs after the
+ * stream starts, so nothing falls between the two.
+ */
+async function catchUp(): Promise<void> {
+  const server = new Horizon.Server(HORIZON_URL);
+  const since = Date.now() - CATCH_UP_WINDOW_MS;
+  let found = 0;
+
+  for (const account of watchedAccounts) {
+    try {
+      const page = await server.payments().forAccount(account).order('desc').limit(50).call();
+      const recent = (page.records as unknown as HorizonPayment[])
+        .filter((p) => Date.parse(p.created_at) >= since)
+        .reverse(); // oldest first
+      for (const p of recent) {
+        if (!isUsdcPayment(p) || handledPayments.has(p.id)) continue;
+        found++;
+        await handlePayment(p).catch((err) => {
+          log(`[catch-up] Payment handling failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    } catch (err) {
+      log(`[catch-up] Could not read payments for ${account.slice(0, 8)}...: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  log(`[catch-up] Checked the last ${CATCH_UP_WINDOW_MS / 60_000} min: ${found} payment(s) to process`);
 }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +372,7 @@ export async function startMonitor(options: { agentServerUrl?: string } = {}) {
 
   setInterval(refreshWatchlist, WATCHLIST_REFRESH_MS);
   startStream();
+  void catchUp();
 }
 
 // Run as its own process (`node dist/monitor.js`)
