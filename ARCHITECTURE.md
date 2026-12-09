@@ -23,7 +23,7 @@ Remittance arrives (USDC on Stellar Testnet)
                       ├── vault_1: emergency   30%
                       └── vault_2: savings     10%
 
-  Yield (optional, user-signed in the app): Blend pool or DeFindex vault
+  Yield (optional, user-signed in the app): Blend pool, DeFindex vault or XOXNO lending
   — see "Yield" below
 ```
 
@@ -113,14 +113,17 @@ pnpm run monitor   # terminal 2 — autonomous payment monitor
 
 ### Yield
 
-The agent doesn't move savings into yield protocols: it would need every user's key, and PIN-protected keys can't be decrypted on the server. Instead, the Vaults page (`src/components/YieldPanel.tsx`, `src/lib/stellar/yield.ts`) lets the user deposit into and withdraw from either protocol, signing each move from their own account:
+The agent doesn't move savings into yield protocols: it would need every user's key, and PIN-protected keys can't be decrypted on the server. Instead, the Vaults page (`src/components/YieldPanel.tsx`, `src/lib/stellar/yield.ts`) lets the user deposit into and withdraw from any of three protocols, signing each move from their own account:
 
 | Protocol | Testnet contract | Call |
 |---|---|---|
 | Blend pool `TestnetV2` | `CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF` | `submit(user, user, user, [{request_type: 0 supply / 1 withdraw}])` |
 | DeFindex USDC vault | `CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN` | `deposit([amount], [min], user, true)` / `withdraw(shares, [min], user)`, 1% slippage |
+| XOXNO Lending controller | `CCXRWJ6SIU2WPFEGLFGJVITPL57QAYIMIO6OAM2NBGNDQSSCK2FFV3F3` | `supply(user, account_id, 1, [({hub_id: 1, asset: USDC}, amount)])` / `withdraw(user, account_id, [(market, i128::MAX)], None)` |
 
-On testnet both use Blend's own test USDC (`USDC:GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56`), not the Circle test USDC remittances arrive in, so deposits don't change the vault accounting. Users get it from Blend's faucet through the `blend-faucet` Edge Function (the faucet only answers testnet.blend.capital's browser origin); the app checks the returned transaction can only add trustlines and receive Blend's test assets before the user signs it. DeFindex's testnet vault currently leaves deposits idle, so its balance doesn't grow there. Mainnet needs Circle USDC addresses and a deliberate choice of pool or vault (see the February 2026 YieldBlox pool incident).
+**XOXNO** takes Circle's test USDC (`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`, the token contract of `USDC:GBBD47…`), the same USDC remittances arrive in, so users deposit their own money with no faucet. It supplies to the hub 1 USDC market through spoke 1 (Blue Chip). Each lending account is a position NFT the user owns (`CDVN5JU675MEDPVRPCYC45AHFC275UH57WEU5OTFE4WFGZBNN7HTLPSY`, token id == account id): the first deposit passes account `0` to open one, and later ones find it by enumerating the user's NFTs (`balance`, `get_owner_token_id`, `get_account_attributes`). The position is `get_collateral_amount`. Withdrawing `i128::MAX` empties it and XOXNO closes the account. Spoke 1's USDC supply cap on testnet is 10,000 USDC shared by every user; a deposit over the remaining room fails in simulation and the app says the market is full (`YIELD_CAP_REACHED`). Addresses: `XOXNO/rs-lending-xlm` `skills/xoxno-lending/addresses.md` (checked 2026-12-09).
+
+On testnet Blend and DeFindex use Blend's own test USDC (`USDC:GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56`), not the Circle test USDC remittances arrive in, so deposits don't change the vault accounting. Users get it from Blend's faucet through the `blend-faucet` Edge Function (the faucet only answers testnet.blend.capital's browser origin); the app checks the returned transaction can only add trustlines and receive Blend's test assets before the user signs it. DeFindex's testnet vault currently leaves deposits idle, so its balance doesn't grow there. Mainnet needs Circle USDC addresses and a deliberate choice of pool or vault (see the February 2026 YieldBlox pool incident).
 
 ---
 
@@ -591,7 +594,7 @@ zk_proof_jobs (
 
 | Item | Status | Notes |
 |---|---|---|
-| Yield | Testnet, user-signed | Blend or DeFindex with Blend's test USDC, separate from remittance USDC (see [Yield](#yield)) |
+| Yield | Testnet, user-signed | Blend or DeFindex with Blend's test USDC, separate from remittance USDC; XOXNO with remittance USDC (see [Yield](#yield)) |
 | Secret key management | Simplified for demo | Production requires HSM or MPC wallet — never store raw secrets in `.env` |
 | SEP-24 fiat on-ramp | Client implemented, testnet-verified | `src/lib/stellar/sep24.ts` (SEP-1/10/24) + `useSep24Deposit` + `Sep24DepositModal` (in `WalletDisplay`). Tested end-to-end against Stellar's reference anchor (`testanchor.stellar.org`, shares Propulsor's USDC issuer). A **licensed** anchor for real fiat is a business/KYC decision, not a code change — swap `SEP24_HOME_DOMAIN` once one is chosen |
 | Stellar Mainnet | Pending | Contracts and agent are mainnet-ready; keypair + anchor coordination outstanding |

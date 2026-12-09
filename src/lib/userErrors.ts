@@ -58,6 +58,16 @@ export function userError(error: unknown, language: Language = "es"): string {
       "We could not read the yield protocol. Try again in a few seconds.",
     ],
     [
+      /YIELD_CAP_REACHED/,
+      "Este mercado llegó a su límite de depósitos. Prueba con un monto menor o con otro protocolo.",
+      "This market has reached its deposit limit. Try a smaller amount or another protocol.",
+    ],
+    [
+      /YIELD_MARKET_CLOSED/,
+      "Este mercado está pausado por ahora. Prueba más tarde o con otro protocolo.",
+      "This market is paused for now. Try later or another protocol.",
+    ],
+    [
       /NOTHING_TO_WITHDRAW/,
       "No tienes fondos depositados en este protocolo.",
       "You have no funds deposited in this protocol.",

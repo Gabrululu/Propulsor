@@ -17,11 +17,15 @@ vi.mock("./contracts", () => ({
   submitSigned: mocks.submitSigned,
 }));
 
+import { USDC_ASSET_CODE, USDC_ISSUER } from "./client";
 import {
   BLEND_TESTNET_ISSUER,
   BLEND_TESTNET_POOL,
   DEFINDEX_TESTNET_USDC_VAULT,
+  REMITTANCE_USDC_CONTRACT,
+  XOXNO_TESTNET_CONTROLLER,
   assertSafeFaucetTransaction,
+  getYieldPosition,
   depositToYield,
   requestTestUsdc,
   withdrawAllFromYield,
@@ -165,5 +169,74 @@ describe("deposits and withdrawals", () => {
     mocks.readContract.mockImplementation(async () => S.nativeToScVal(0n, { type: "i128" }));
     await expect(withdrawAllFromYield("defindex", user, sign)).rejects.toThrow("NOTHING_TO_WITHDRAW");
     expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("XOXNO", () => {
+  const market = { asset: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA", hub_id: 1 };
+
+  // The user owns position NFTs 7 (another spoke) and 12 (USDC, Blue Chip spoke)
+  function ownsAccounts() {
+    mocks.readContract.mockImplementation(async (_id: string, method: string, args: S.xdr.ScVal[]) => {
+      if (method === "balance") return S.nativeToScVal(2, { type: "u32" });
+      if (method === "get_owner_token_id") return S.nativeToScVal(native(args[1]) === 0 ? 7 : 12, { type: "u32" });
+      if (method === "get_account_attributes") {
+        const spoke = native(args[0]) === 12n ? 1 : 3;
+        return S.nativeToScVal({ mode: 0, spoke_id: spoke }, { type: { mode: ["symbol", "u32"], spoke_id: ["symbol", "u32"] } });
+      }
+      if (method === "get_collateral_amount") return S.nativeToScVal(25_5000000n, { type: "i128" });
+      return null;
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.invoke.mockResolvedValue({ txHash: "hash", returnValue: S.xdr.ScVal.scvVoid() });
+  });
+
+  it("takes the same USDC remittances arrive in", () => {
+    expect(REMITTANCE_USDC_CONTRACT).toBe(market.asset);
+    expect(new S.Asset(USDC_ASSET_CODE, USDC_ISSUER).contractId(PASSPHRASE)).toBe(REMITTANCE_USDC_CONTRACT);
+  });
+
+  it("opens a new account on the first deposit", async () => {
+    mocks.readContract.mockImplementation(async () => S.nativeToScVal(0, { type: "u32" }));
+    await depositToYield("xoxno", user, 50_0000000n, sign);
+    const [contract, method, args, signer] = mocks.invoke.mock.calls[0];
+    expect([contract, method, signer]).toEqual([XOXNO_TESTNET_CONTROLLER, "supply", user]);
+    expect(args.map(native)).toEqual([user, 0n, 1, [[market, 50_0000000n]]]);
+  });
+
+  it("adds to the user's existing USDC account", async () => {
+    ownsAccounts();
+    await depositToYield("xoxno", user, 10_0000000n, sign);
+    expect(native(mocks.invoke.mock.calls[0][2][1])).toBe(12n);
+  });
+
+  it("reads the position, interest included, from that account", async () => {
+    ownsAccounts();
+    await expect(getYieldPosition("xoxno", user)).resolves.toBe(25_5000000n);
+    const read = mocks.readContract.mock.calls.find(([, method]) => method === "get_collateral_amount");
+    expect(read?.[2].map(native)).toEqual([12n, market]);
+  });
+
+  it("withdraws everything to the user's own account", async () => {
+    ownsAccounts();
+    await withdrawAllFromYield("xoxno", user, sign);
+    const [, method, args] = mocks.invoke.mock.calls[0];
+    expect(method).toBe("withdraw");
+    expect(args.map(native)).toEqual([user, 12n, [[market, (1n << 127n) - 1n]], null]);
+  });
+
+  it("says there is nothing to withdraw without an account", async () => {
+    mocks.readContract.mockImplementation(async () => S.nativeToScVal(0, { type: "u32" }));
+    await expect(withdrawAllFromYield("xoxno", user, sign)).rejects.toThrow("NOTHING_TO_WITHDRAW");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("explains a full market instead of showing the contract error", async () => {
+    mocks.readContract.mockImplementation(async () => S.nativeToScVal(0, { type: "u32" }));
+    mocks.invoke.mockRejectedValue(new Error("Simulación fallida: HostError: Error(Contract, #311)"));
+    await expect(depositToYield("xoxno", user, 1_0000000n, sign)).rejects.toThrow("YIELD_CAP_REACHED");
   });
 });

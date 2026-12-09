@@ -1,16 +1,21 @@
 /**
- * Yield for the savings vault, through Blend or DeFindex on Stellar Testnet.
+ * Yield for the savings vault, through Blend, DeFindex or XOXNO on Stellar Testnet.
  *
  * The user signs every deposit and withdrawal from their own account: there is
- * no shared account and the agent never moves these funds.
+ * no shared account and the agent never moves these funds. What they deposit
+ * doesn't change Propulsor's vault accounting.
  *
- * Testnet only: both protocols use Blend's test USDC (issuer GATALTG…), not the
- * Circle test USDC that remittances arrive in, and there's no way to convert
- * one into the other on testnet. Users get Blend's USDC from its faucet. What
- * they deposit doesn't change Propulsor's vault accounting.
+ * Which USDC each one takes on testnet:
+ * - Blend and DeFindex use Blend's test USDC (issuer GATALTG…), not the Circle
+ *   test USDC that remittances arrive in, and there's no way to convert one
+ *   into the other on testnet. Users get Blend's USDC from its faucet.
+ * - XOXNO's USDC market takes Circle's test USDC, the same remittances arrive
+ *   in, so users deposit their own money.
  *
  * Addresses: blend-capital/blend-utils testnet.contracts.json and
- * defindex-io/stellar-contracts public/testnet.contracts.json (checked 2026-11-09).
+ * defindex-io/stellar-contracts public/testnet.contracts.json (checked
+ * 2026-11-09); XOXNO/rs-lending-xlm skills/xoxno-lending/addresses.md (checked
+ * 2026-12-09).
  */
 
 import * as S from "@stellar/stellar-sdk";
@@ -28,24 +33,60 @@ export const BLEND_TESTNET_POOL = "CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NC
 export const BLEND_TESTNET_USDC = "CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU";
 export const BLEND_TESTNET_ISSUER = "GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56";
 export const DEFINDEX_TESTNET_USDC_VAULT = "CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN";
+// XOXNO Lending. The controller is the only contract users call; each lending
+// account is a position NFT (token id == account id) owned by the user.
+export const XOXNO_TESTNET_CONTROLLER = "CCXRWJ6SIU2WPFEGLFGJVITPL57QAYIMIO6OAM2NBGNDQSSCK2FFV3F3";
+export const XOXNO_TESTNET_POSITION_NFT = "CDVN5JU675MEDPVRPCYC45AHFC275UH57WEU5OTFE4WFGZBNN7HTLPSY";
+// The token contract of Propulsor's USDC (USDC_ISSUER), XOXNO's hub 1 USDC
+// market. yield.test.ts checks it matches USDC_ISSUER.
+export const REMITTANCE_USDC_CONTRACT = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+// Hub 1 "Core" holds the USDC market; spoke 1 "Blue Chip" lists it
+const XOXNO_HUB_ID = 1;
+const XOXNO_SPOKE_ID = 1;
+const XOXNO_NORMAL_MODE = 0;
+const NEW_XOXNO_ACCOUNT = 0n;
+const I128_MAX = (1n << 127n) - 1n; // XOXNO: withdraw everything
+// XOXNO controller errors a user can act on (docs/reference/errors.md)
+const XOXNO_SUPPLY_CAP_REACHED = /Error\(Contract, #311\)/;
+const XOXNO_MARKET_CLOSED = /Error\(Contract, #31[56]\)/; // paused or frozen
 
-export type YieldProviderId = "blend" | "defindex";
+/** Turns XOXNO refusals the user can act on into user-facing error codes. */
+function xoxnoError(err: unknown): never {
+  const message = err instanceof Error ? err.message : String(err);
+  if (XOXNO_SUPPLY_CAP_REACHED.test(message)) throw new Error("YIELD_CAP_REACHED");
+  if (XOXNO_MARKET_CLOSED.test(message)) throw new Error("YIELD_MARKET_CLOSED");
+  throw err;
+}
+
+export type YieldProviderId = "blend" | "defindex" | "xoxno";
+
+/** Which USDC a provider takes: Blend's test USDC, or the one remittances arrive in. */
+export type YieldAsset = "blend-test" | "remittance";
 
 export const YIELD_PROVIDERS: Record<
   YieldProviderId,
-  { name: string; description: string; contractId: string }
+  { name: string; description: string; contractId: string; asset: YieldAsset }
 > = {
   blend: {
     name: "Blend",
     description:
       "Prestas tu USDC en un pool de préstamos y ganas intereses. Puedes retirarlo cuando quieras.",
     contractId: BLEND_TESTNET_POOL,
+    asset: "blend-test",
   },
   defindex: {
     name: "DeFindex",
     description:
       "Una bóveda que reparte tu USDC entre estrategias, como Blend. En testnet su bóveda aún no invierte, así que el saldo no crece.",
     contractId: DEFINDEX_TESTNET_USDC_VAULT,
+    asset: "blend-test",
+  },
+  xoxno: {
+    name: "XOXNO",
+    description:
+      "Prestas tu USDC en el mercado de préstamos de XOXNO y ganas intereses. Usa el mismo USDC de tus remesas.",
+    contractId: XOXNO_TESTNET_CONTROLLER,
+    asset: "remittance",
   },
 };
 
@@ -87,6 +128,60 @@ export async function getTestUsdcBalance(publicKey: string): Promise<bigint | nu
   return value ? BigInt(S.scValToNative(value)) : null;
 }
 
+/** Remittance USDC in the user's account, in stroops. null = no trustline yet. */
+export async function getRemittanceUsdcBalance(publicKey: string): Promise<bigint | null> {
+  const value = await readContract(REMITTANCE_USDC_CONTRACT, "balance", [addressVal(publicKey)], publicKey);
+  return value ? BigInt(S.scValToNative(value)) : null;
+}
+
+/** USDC in the user's account that `asset` providers take, in stroops. null = no trustline. */
+export function getWalletUsdc(asset: YieldAsset, publicKey: string): Promise<bigint | null> {
+  return asset === "remittance" ? getRemittanceUsdcBalance(publicKey) : getTestUsdcBalance(publicKey);
+}
+
+const u32 = (value: number) => S.nativeToScVal(value, { type: "u32" });
+const u64 = (value: bigint) => S.nativeToScVal(value, { type: "u64" });
+
+/** XOXNO's market key, `HubAssetKey { hub_id, asset }`. Struct fields sorted by name. */
+function xoxnoUsdcMarket(): S.xdr.ScVal {
+  return S.xdr.ScVal.scvMap([
+    new S.xdr.ScMapEntry({ key: S.xdr.ScVal.scvSymbol("asset"), val: addressVal(REMITTANCE_USDC_CONTRACT) }),
+    new S.xdr.ScMapEntry({ key: S.xdr.ScVal.scvSymbol("hub_id"), val: u32(XOXNO_HUB_ID) }),
+  ]);
+}
+
+/** `Vec<(HubAssetKey, i128)>` with one USDC entry. */
+const xoxnoUsdcAmounts = (amount: bigint) =>
+  S.xdr.ScVal.scvVec([S.xdr.ScVal.scvVec([xoxnoUsdcMarket(), i128(amount)])]);
+
+/**
+ * The user's XOXNO account for USDC in the Blue Chip spoke, or 0 if they have
+ * none. Accounts are position NFTs the user owns, so this enumerates them.
+ */
+export async function findXoxnoAccount(publicKey: string): Promise<bigint> {
+  const me = addressVal(publicKey);
+  const count = Number(await readOrThrow(XOXNO_TESTNET_POSITION_NFT, "balance", [me], publicKey));
+  for (let index = 0; index < count; index++) {
+    const id = BigInt(
+      await readOrThrow(XOXNO_TESTNET_POSITION_NFT, "get_owner_token_id", [me, u32(index)], publicKey),
+    );
+    const attributes = await readOrThrow(XOXNO_TESTNET_CONTROLLER, "get_account_attributes", [u64(id)], publicKey);
+    if (Number(attributes.spoke_id) === XOXNO_SPOKE_ID && Number(attributes.mode) === XOXNO_NORMAL_MODE) {
+      return id;
+    }
+  }
+  return NEW_XOXNO_ACCOUNT;
+}
+
+/** USDC the user has supplied to XOXNO, interest included, in stroops. */
+async function getXoxnoPosition(publicKey: string): Promise<bigint> {
+  const account = await findXoxnoAccount(publicKey);
+  if (account === NEW_XOXNO_ACCOUNT) return 0n;
+  return BigInt(
+    await readOrThrow(XOXNO_TESTNET_CONTROLLER, "get_collateral_amount", [u64(account), xoxnoUsdcMarket()], publicKey),
+  );
+}
+
 /** USDC the user has supplied to the Blend pool, interest included, in stroops. */
 export async function getBlendPosition(publicKey: string): Promise<bigint> {
   const [reserve, positions] = await Promise.all([
@@ -117,6 +212,7 @@ async function sharesToUsdc(shares: bigint, publicKey: string): Promise<bigint> 
 /** USDC the user holds in the provider, in stroops. */
 export async function getYieldPosition(provider: YieldProviderId, publicKey: string): Promise<bigint> {
   if (provider === "blend") return getBlendPosition(publicKey);
+  if (provider === "xoxno") return getXoxnoPosition(publicKey);
   return sharesToUsdc(await getDefindexShares(publicKey), publicKey);
 }
 
@@ -138,6 +234,19 @@ export async function depositToYield(
       signFn,
       onProgress,
     );
+    return txHash;
+  }
+  if (provider === "xoxno") {
+    // Account 0 opens a new one (a position NFT minted to the user)
+    const account = await findXoxnoAccount(publicKey);
+    const { txHash } = await invoke(
+      XOXNO_TESTNET_CONTROLLER,
+      "supply",
+      [me, u64(account), u32(XOXNO_SPOKE_ID), xoxnoUsdcAmounts(amount)],
+      publicKey,
+      signFn,
+      onProgress,
+    ).catch(xoxnoError);
     return txHash;
   }
   const { txHash } = await invoke(
@@ -178,6 +287,21 @@ export async function withdrawAllFromYield(
       signFn,
       onProgress,
     );
+    return txHash;
+  }
+  if (provider === "xoxno") {
+    const account = await findXoxnoAccount(publicKey);
+    if (account === NEW_XOXNO_ACCOUNT) throw new Error("NOTHING_TO_WITHDRAW");
+    // i128::MAX withdraws the whole position, interest included. With nothing
+    // else in the account, XOXNO closes it and burns its NFT.
+    const { txHash } = await invoke(
+      XOXNO_TESTNET_CONTROLLER,
+      "withdraw",
+      [me, u64(account), xoxnoUsdcAmounts(I128_MAX), S.xdr.ScVal.scvVoid()],
+      publicKey,
+      signFn,
+      onProgress,
+    ).catch(xoxnoError);
     return txHash;
   }
   const shares = await getDefindexShares(publicKey);

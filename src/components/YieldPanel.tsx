@@ -6,17 +6,18 @@ import { stroopsToUsdc, usdcToStroops } from "@/lib/stellar/contracts";
 import {
   YIELD_PROVIDERS,
   depositToYield,
-  getTestUsdcBalance,
+  getWalletUsdc,
   getYieldPosition,
   requestTestUsdc,
   withdrawAllFromYield,
+  type YieldAsset,
   type YieldProviderId,
 } from "@/lib/stellar/yield";
 
 interface Balances {
-  wallet: bigint | null; // null = no trustline to Blend's test USDC yet
-  blend: bigint;
-  defindex: bigint;
+  // USDC in the user's account per kind; null = no trustline to it yet
+  wallet: Record<YieldAsset, bigint | null>;
+  position: Record<YieldProviderId, bigint>;
 }
 
 type Action = "faucet" | "deposit" | "withdraw";
@@ -39,12 +40,17 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
   const load = useCallback(async () => {
     if (!publicKey) return;
     try {
-      const [wallet, blend, defindex] = await Promise.all([
-        getTestUsdcBalance(publicKey),
+      const [blendTest, remittance, blend, defindex, xoxno] = await Promise.all([
+        getWalletUsdc("blend-test", publicKey),
+        getWalletUsdc("remittance", publicKey),
         getYieldPosition("blend", publicKey),
         getYieldPosition("defindex", publicKey),
+        getYieldPosition("xoxno", publicKey),
       ]);
-      setBalances({ wallet, blend, defindex });
+      setBalances({
+        wallet: { "blend-test": blendTest, remittance },
+        position: { blend, defindex, xoxno },
+      });
       setLoadError("");
     } catch {
       setLoadError("No pudimos leer tus saldos de rendimiento. Vuelve a intentarlo en unos segundos.");
@@ -57,9 +63,12 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
 
   const needsPin = mode === "custodial";
   const pinReady = !needsPin || pin.length === 4;
-  const wallet = balances?.wallet ?? 0n;
-  const position = balances ? balances[provider] : 0n;
+  const asset = YIELD_PROVIDERS[provider].asset;
+  const walletBalance = balances ? balances.wallet[asset] : null;
+  const wallet = walletBalance ?? 0n;
+  const position = balances ? balances.position[provider] : 0n;
   const name = YIELD_PROVIDERS[provider].name;
+  const usdcLabel = asset === "blend-test" ? "USDC de prueba" : "USDC";
   const suggested = Math.min(savingsBalance, stroopsToUsdc(wallet));
 
   const run = async (action: Action, label: string, task: () => Promise<string>) => {
@@ -94,7 +103,7 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
     }
     const stroops = usdcToStroops(value);
     if (stroops > wallet) {
-      setError(`Solo tienes ${usdc(wallet)} USDC de prueba en tu cuenta.`);
+      setError(`Solo tienes ${usdc(wallet)} ${usdcLabel} en tu cuenta.`);
       return;
     }
     run("deposit", `Depositado en ${name}`, () =>
@@ -123,15 +132,12 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
           Pon a rendir tu ahorro
         </h2>
         <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-          Deposita USDC en Blend o DeFindex y retíralo cuando quieras. Tú firmas cada movimiento desde tu cuenta.
-        </p>
-        <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
-          En la red de prueba, estos protocolos usan su propio USDC de prueba, distinto al de tus remesas. Lo
-          que deposites aquí no cambia el saldo de tus bóvedas.
+          Deposita USDC en Blend, DeFindex o XOXNO y retíralo cuando quieras. Tú firmas cada movimiento desde tu
+          cuenta. Lo que deposites aquí no cambia el saldo de tus bóvedas.
         </p>
       </div>
 
-      <div role="radiogroup" aria-label="Protocolo de rendimiento" className="grid grid-cols-2 gap-2">
+      <div role="radiogroup" aria-label="Protocolo de rendimiento" className="grid grid-cols-3 gap-2">
         {(Object.keys(YIELD_PROVIDERS) as YieldProviderId[]).map((id) => (
           <button
             key={id}
@@ -143,7 +149,7 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
               setProvider(id);
               setError("");
             }}
-            className={`min-h-11 rounded-sm border px-3 py-2 text-sm font-mono ${
+            className={`min-h-11 min-w-0 rounded-sm border px-1 sm:px-3 py-2 text-xs sm:text-sm font-mono ${
               provider === id ? "border-primary text-foreground bg-primary/10" : "border-border text-muted-foreground"
             }`}
           >
@@ -152,6 +158,11 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
         ))}
       </div>
       <p className="text-xs text-muted-foreground leading-relaxed">{YIELD_PROVIDERS[provider].description}</p>
+      <p className="text-xs text-muted-foreground leading-relaxed">
+        {asset === "blend-test"
+          ? "En la red de prueba, este protocolo usa su propio USDC de prueba, distinto al de tus remesas."
+          : "Usa el USDC de tus remesas: lo que deposites sale de tu cuenta y vuelve a ella al retirarlo."}
+      </p>
 
       {loadError ? (
         <p role="alert" className="text-xs text-destructive font-mono">{loadError}</p>
@@ -160,7 +171,7 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
           <div className="bg-muted rounded-sm p-3">
             <dt className="font-mono text-[0.6rem] uppercase tracking-wider text-muted-foreground">En tu cuenta</dt>
             <dd className="font-mono text-sm text-foreground font-bold mt-0.5">
-              {balances ? `${usdc(wallet)} USDC` : "…"}
+              {balances ? `${usdc(wallet)} ${usdcLabel}` : "…"}
             </dd>
           </div>
           <div className="bg-muted rounded-sm p-3">
@@ -172,10 +183,17 @@ export default function YieldPanel({ savingsBalance }: { savingsBalance: number 
         </dl>
       )}
 
-      {balances && wallet === 0n && (
+      {balances && wallet === 0n && asset === "remittance" && (
+        <p className="text-xs text-muted-foreground">
+          No tienes USDC en tu cuenta. Cuando recibas una remesa o deposites desde tu panel, podrás ponerlo a rendir
+          aquí.
+        </p>
+      )}
+
+      {balances && wallet === 0n && asset === "blend-test" && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {balances.wallet === null
+            {walletBalance === null
               ? "Para empezar, necesitas USDC de prueba de Blend. Tu cuenta firmará una sola vez para aceptarlo."
               : "No tienes USDC de prueba en tu cuenta."}
           </p>
