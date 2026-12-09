@@ -7,6 +7,7 @@ interface VaultCardProps {
   percentage: number;
   balance: number;
   goalAmount?: number;
+  lockedAmount?: number;  // what the lock counts toward the goal (not the vault balance)
   unlockDate?: string;
   isLocked?: boolean;
   canRelease?: boolean;   // lock conditions are met → allow withdraw
@@ -29,6 +30,7 @@ const VaultCard = ({
   percentage,
   balance,
   goalAmount,
+  lockedAmount,
   unlockDate,
   isLocked,
   canRelease,
@@ -38,8 +40,13 @@ const VaultCard = ({
   onRelease,
   onAdd,
 }: VaultCardProps) => {
-  const progress = goalAmount ? (balance / goalAmount) * 100 : percentage;
+  // The contract releases on a goal when the LOCKED amount reaches it; new
+  // splits raise the balance but not the lock until the user adds them.
+  const counted = lockedAmount ?? balance;
+  const goalProgress = goalAmount ? (counted / goalAmount) * 100 : 0;
+  const progress = goalAmount ? goalProgress : percentage;
   const locked = isLocked && !canRelease;
+  const notCounted = lockedAmount !== undefined ? balance - lockedAmount : 0;
 
   return (
     <div className="bg-card-dark border border-pink-subtle rounded-sm p-5 hover:bg-hover-dark transition-colors">
@@ -91,12 +98,19 @@ const VaultCard = ({
       {goalAmount && (
         <div className="flex justify-between mt-2">
           <span className="text-xs text-dimmed font-mono">
-            {((balance / goalAmount) * 100).toFixed(0)}% completado
+            {Math.min(goalProgress, 100).toFixed(0)}% completado
           </span>
           <span className="text-xs text-dimmed font-mono">
             Meta: ${goalAmount.toFixed(2)}
           </span>
         </div>
+      )}
+
+      {goalAmount && locked && notCounted >= 0.01 && (
+        <p className="text-xs font-mono text-body-muted mt-2">
+          ${notCounted.toFixed(2)} nuevos aún no cuentan para la meta.
+          {onAdd && " Usa «+ Agregar» para sumarlos."}
+        </p>
       )}
 
       {/* Time remaining */}

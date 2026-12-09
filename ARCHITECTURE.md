@@ -158,6 +158,10 @@ $$\text{vault}_i = \text{income} \times \frac{p_i}{100}, \quad \sum_{i=1}^{n} p_
 
 $$\text{release} = \begin{cases} \text{true} & \text{if } t \geq t_{\text{unlock}} \\ \text{true} & \text{if } \text{balance} \geq \text{goal} \\ \text{false} & \text{otherwise} \end{cases}$$
 
+Here *balance* is the lock's own `locked_amount`, not the vault balance: it grows only through `add_to_lock`, so new splits count toward a goal once the user adds them (the Vaults page shows how much is not counted yet and suggests that amount). A lock's date and goal can't be changed or cancelled today; it can only grow or be released.
+
+**Custody.** Neither contract holds tokens. SplitProtocol keeps the per-vault accounting and TimeVault the lock commitment; the USDC stays in the user's own account. The lock is a commitment the app enforces, not an escrow.
+
 Both contracts require `Address.require_auth()` on every state-changing call, use `checked_add`/`checked_mul` for balance arithmetic (with `overflow-checks = true` in the release profile), extend persistent-storage TTL on every write, and emit events on every state change.
 
 ### Deployed Contracts (Stellar Testnet)
@@ -443,6 +447,16 @@ VoiceConfirmation.tsx — Post-split audio feedback
 ```
 
 ---
+
+### Installable app, notifications and saving progress
+
+- **PWA.** `vite-plugin-pwa` builds `src/sw.ts` into `/sw.js` (`injectManifest`). It precaches only the app's own files (not the ZK proving files) and serves `index.html` for every route, so the app opens offline; balances, Supabase and Stellar calls always go to the network. `src/lib/pwa.ts` registers it only in production and never inside the Lovable editor preview. Icons are in `public/icons/`.
+- **Push.** Configuración → App y avisos subscribes the device (`src/lib/push.ts`) and saves it in `push_subscriptions` (RLS: own rows only). `agent-webhook` sends to every device of the user on `split_executed` and `agent_error`, with `@block65/webcrypto-web-push` (RFC 8291 encryption, VAPID). The public key is in the code; the private key is the `VAPID_PRIVATE_KEY` secret. Without it, notifications are skipped. Subscriptions the push service rejects (404/410) are deleted. iPhone only allows push in the installed app (iOS 16.4+).
+- **Saving progress** (`src/components/SavingsProgress.tsx`, `src/lib/savingsProgress.ts`). A month counts as saved when the user split at least one income that UTC calendar month, read from `SplitProtocol.get_split_history`: the same rule as the consistent-saving proof, so the streak and the proof agree. Badges are computed, not stored. The monthly summary adds incoming USDC payments from Horizon. Sharing the streak never includes amounts.
+
+### Editing the split and vault names
+
+Vaults → **Editar reparto** changes names and percentages after onboarding. Percentages go through `SplitProtocol.set_rules` (signed by the user; PIN for custodial accounts) and apply to the next incomes; what is already in each vault doesn't move. Names are saved in `users_profile.vault_names` (three names, 1–40 characters, enforced by a check constraint), and `complete_onboarding` now copies them from the onboarding draft. `src/lib/vaults.ts` loads them once and shares them between Dashboard and Vaults.
 
 ## Application Routes
 

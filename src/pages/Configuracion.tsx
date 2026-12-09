@@ -6,6 +6,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { truncateAddress } from "@/lib/stellar";
 import { toast } from "@/hooks/use-toast";
+import AppAndNotifications from "@/components/AppAndNotifications";
 
 const Configuracion = () => {
   const navigate = useNavigate();
@@ -179,6 +180,8 @@ const Configuracion = () => {
             </button>
           </div>
         </section>
+
+        <AppAndNotifications userId={user?.id} />
 
         {/* Actions */}
         <div className="flex gap-4">

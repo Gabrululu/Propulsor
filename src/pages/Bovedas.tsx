@@ -8,16 +8,12 @@ import { useContracts } from "@/hooks/useContracts";
 import { stroopsToUsdc, usdcToStroops, formatTimeRemaining } from "@/lib/stellar/contracts";
 import { toast } from "@/hooks/use-toast";
 import { userError } from "@/lib/userErrors";
-
-const VAULT_META = [
-  { name: "Hogar",        icon: "🏠", colorVariant: "pink"      as const },
-  { name: "Fondo seguro", icon: "🔒", colorVariant: "mint"      as const },
-  { name: "Meta grande",  icon: "🚀", colorVariant: "pink-soft" as const },
-];
+import { useAuth } from "@/hooks/useAuth";
+import PercentageSlider from "@/components/PercentageSlider";
+import { VAULT_META, VAULT_NAME_MAX, saveVaultNames, useVaultNames } from "@/lib/vaults";
 
 interface VaultData {
   vault_id: number;
-  name: string;
   icon: string;
   colorVariant: "pink" | "mint" | "pink-soft";
   balance: number;
@@ -26,6 +22,7 @@ interface VaultData {
   canRelease: boolean;
   unlockDate?: string;
   goalAmount?: number;
+  lockedAmount?: number;
   timeRemaining: number;
 }
 
@@ -34,6 +31,8 @@ let lastVaults: { publicKey: string; vaults: VaultData[] } | null = null;
 
 const Bovedas = () => {
   const { mode } = useWallet();
+  const { user } = useAuth();
+  const vaultNames = useVaultNames(user?.id);
   const contracts = useContracts();
   const { publicKey } = contracts;
   const cachedVaults = lastVaults?.publicKey === publicKey ? lastVaults.vaults : null;
@@ -61,6 +60,14 @@ const Bovedas = () => {
   const [addPin, setAddPin] = useState("");
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState("");
+
+  // Edit split modal state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editNames, setEditNames] = useState<string[]>([]);
+  const [editPcts, setEditPcts] = useState<number[]>([]);
+  const [editPin, setEditPin] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editError, setEditError] = useState("");
 
   const isCustodial = mode === "custodial";
 
@@ -100,15 +107,15 @@ const Bovedas = () => {
 
           return {
             vault_id: i,
-            name: meta.name,
             icon: meta.icon,
-            colorVariant: meta.colorVariant,
+            colorVariant: meta.color,
             balance: balUsdc,
             percentage: pct,
             isLocked: !!lock && !canRelease,
             canRelease: !!lock && canRelease,
             unlockDate,
             goalAmount: goalUsdc,
+            lockedAmount: lock ? stroopsToUsdc(lock.locked_amount) : undefined,
             timeRemaining,
           };
         })
@@ -193,10 +200,76 @@ const Bovedas = () => {
   };
 
   // ── Add to lock ──────────────────────────────────────────
+  // Balance in the vault that the lock does not count yet
+  const unlockedFunds = (vaultId: number) => {
+    const v = vaults.find((x) => x.vault_id === vaultId);
+    if (!v) return 0;
+    return Math.max(0, Math.floor((v.balance - (v.lockedAmount ?? 0)) * 100) / 100);
+  };
+  const openAddModal = (vaultId: number) => {
+    const free = unlockedFunds(vaultId);
+    setAddAmount(free > 0 ? free.toFixed(2) : "");
+    setAddError("");
+    setAddModal({ vaultId, name: vaultNames[vaultId] });
+  };
+
+  // ── Edit split (percentages and names) ───────────────────
+  const openEdit = () => {
+    const current = vaults.map((v) => v.percentage);
+    const valid = current.length === 3 && current.every((p) => p >= 1) && current.reduce((a, b) => a + b, 0) === 100;
+    setEditPcts(valid ? current : [60, 30, 10]);
+    setEditNames([...vaultNames]);
+    setEditPin("");
+    setEditError("");
+    setEditOpen(true);
+  };
+  const pctsChanged = editPcts.some((p, i) => p !== vaults[i]?.percentage);
+  const namesChanged = editNames.some((n, i) => n.trim() !== vaultNames[i]);
+
+  const handleEdit = async () => {
+    if (editNames.some((n) => !n.trim())) { setEditError("Cada bóveda necesita un nombre."); return; }
+    if (!pctsChanged && !namesChanged) { setEditOpen(false); return; }
+    if (pctsChanged && isCustodial && editPin.length < 4) return;
+    setEditing(true);
+    setEditError("");
+    try {
+      if (pctsChanged) {
+        const txHash = await contracts.setRules(
+          editPcts.map((percentage, vault_id) => ({ vault_id, percentage })),
+          isCustodial ? editPin : undefined,
+        );
+        const shortHash = `${txHash.slice(0, 8)}...${txHash.slice(-4)}`;
+        toast({ title: "✓ Reparto actualizado", description: `Se aplica a tus próximos ingresos · ${shortHash}` });
+      }
+      if (namesChanged && user?.id) {
+        try {
+          await saveVaultNames(user.id, editNames);
+          if (!pctsChanged) toast({ title: "✓ Nombres guardados" });
+        } catch (err) {
+          // The split is already on chain; keep the modal open only for the names
+          setEditError(userError(err));
+          return;
+        }
+      }
+      setEditOpen(false);
+      setEditPin("");
+      await loadVaults();
+    } catch (err: unknown) {
+      setEditError(userError(err));
+    } finally {
+      setEditing(false);
+    }
+  };
+
   const handleAddToLock = async () => {
     if (!addModal) return;
     const usdc = parseFloat(addAmount);
     if (!usdc || usdc <= 0) { setAddError("Ingresa un monto válido."); return; }
+    const free = unlockedFunds(addModal.vaultId);
+    if (usdc > free + 1e-7) {
+      setAddError(`Solo tienes $${free.toFixed(2)} en esta bóveda que aún no están en el bloqueo.`);
+      return;
+    }
     if (isCustodial && addPin.length < 4) return;
     setAdding(true);
     setAddError("");
@@ -230,6 +303,11 @@ const Bovedas = () => {
               {loading ? "Cargando..." : `${vaults.filter((v) => v.balance > 0).length} bóvedas activas`}
             </p>
           </div>
+          {!loading && vaults.length === 3 && (
+            <button type="button" onClick={openEdit} className="btn-outline-pink text-xs px-3 py-2 rounded-sm">
+              Editar reparto
+            </button>
+          )}
         </div>
 
         {loadError && (
@@ -252,19 +330,20 @@ const Bovedas = () => {
             {vaults.map((v) => (
               <VaultCard
                 key={v.vault_id}
-                name={v.name}
+                name={vaultNames[v.vault_id]}
                 icon={v.icon}
                 percentage={v.percentage}
                 balance={v.balance}
                 goalAmount={v.goalAmount}
+                lockedAmount={v.lockedAmount}
                 unlockDate={v.unlockDate}
                 isLocked={v.isLocked}
                 canRelease={v.canRelease}
                 timeRemaining={v.timeRemaining}
                 colorVariant={v.colorVariant}
-                onLock={() => setLockModal({ vaultId: v.vault_id, name: v.name })}
-                onRelease={() => setReleaseModal({ vaultId: v.vault_id, name: v.name })}
-                onAdd={v.isLocked ? () => setAddModal({ vaultId: v.vault_id, name: v.name }) : undefined}
+                onLock={() => setLockModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id] })}
+                onRelease={() => setReleaseModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id] })}
+                onAdd={v.isLocked ? () => openAddModal(v.vault_id) : undefined}
               />
             ))}
           </div>
@@ -405,7 +484,10 @@ const Bovedas = () => {
           <div className="bg-card-dark border border-pink-subtle rounded-sm w-full max-w-md p-6">
             <h3 className="font-bold text-foreground mb-1">Agregar fondos</h3>
             <p className="text-body-muted text-xs font-mono mb-5">
-              {addModal.name} · Los fondos se suman a tu bloqueo actual.
+              {addModal.name} · Los fondos se suman a tu bloqueo actual y cuentan para tu meta.
+            </p>
+            <p className="text-xs font-mono text-body-muted mb-4">
+              Disponible para sumar: ${unlockedFunds(addModal.vaultId).toFixed(2)}
             </p>
 
             {!adding ? (
@@ -457,6 +539,92 @@ const Bovedas = () => {
               </>
             ) : (
               <p className="font-mono text-xs text-pink animate-pulse py-4">Agregando fondos...</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Edit Split Modal ──────────────────────────────── */}
+      {editOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-split-title"
+            className="bg-card-dark border border-pink-subtle rounded-sm w-full max-w-md p-6 max-h-[90vh] overflow-y-auto"
+          >
+            <h3 id="edit-split-title" className="font-bold text-foreground mb-1">Editar reparto</h3>
+            <p className="text-body-muted text-xs font-mono mb-5">
+              Los porcentajes nuevos se aplican a tus próximos ingresos. Lo que ya está en cada bóveda no se mueve.
+            </p>
+
+            {!editing ? (
+              <>
+                <div className="space-y-3 mb-5">
+                  {editNames.map((value, i) => (
+                    <div key={i}>
+                      <label htmlFor={`edit-vault-${i}`} className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1">
+                        {VAULT_META[i].icon} Nombre de la bóveda {i + 1}
+                      </label>
+                      <input
+                        id={`edit-vault-${i}`}
+                        value={value}
+                        maxLength={VAULT_NAME_MAX}
+                        onChange={(e) => {
+                          const next = [...editNames];
+                          next[i] = e.target.value;
+                          setEditNames(next);
+                        }}
+                        className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <PercentageSlider
+                  values={editPcts}
+                  labels={editNames.map((n, i) => n.trim() || `Bóveda ${i + 1}`)}
+                  colors={["pink", "mint", "pink-soft"]}
+                  onChange={setEditPcts}
+                />
+
+                {isCustodial && pctsChanged && (
+                  <>
+                    <label htmlFor="edit-pin" className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1 mt-5">
+                      PIN de confirmación
+                    </label>
+                    <input
+                      id="edit-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={editPin}
+                      onChange={(e) => setEditPin(e.target.value.replace(/\D/g, ""))}
+                      className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-center text-xl tracking-[1rem] focus:outline-none focus:ring-1 focus:ring-primary"
+                      placeholder="••••"
+                    />
+                  </>
+                )}
+
+                {editError && <p role="alert" className="text-xs font-mono text-dimmed mt-3">{editError}</p>}
+                <div className="flex gap-3 mt-5">
+                  <button onClick={() => { setEditOpen(false); setEditPin(""); }} className="flex-1 btn-outline-pink text-xs py-2.5 rounded-sm">
+                    Cancelar
+                  </button>
+                  <button
+                    onClick={handleEdit}
+                    disabled={pctsChanged && isCustodial && editPin.length < 4}
+                    className="flex-1 btn-pink text-xs py-2.5 rounded-sm"
+                    style={{ opacity: pctsChanged && isCustodial && editPin.length < 4 ? 0.4 : 1 }}
+                  >
+                    Guardar →
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="font-mono text-xs text-pink animate-pulse py-4">
+                {pctsChanged ? "Guardando tu reparto en Stellar..." : "Guardando nombres..."}
+              </p>
             )}
           </div>
         </div>

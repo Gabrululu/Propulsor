@@ -362,6 +362,18 @@ export function getCachedBalances(publicKey: string): VaultBalance[] | undefined
   return lastBalances.get(publicKey);
 }
 
+/**
+ * The user's splits over about the last year, oldest first: at most one per
+ * 10-day window (the largest), enough to tell which months they saved in.
+ * Throws when the network doesn't answer, so that isn't shown as "never saved".
+ */
+export async function getSplitHistory(publicKey: string): Promise<Array<{ timestamp: number; income: bigint }>> {
+  const retval = await simulate(SPLIT_CONTRACT_ID, "get_split_history", [addressVal(publicKey)], publicKey);
+  if (!retval) throw new Error("RPC_UNAVAILABLE");
+  const raw = S.scValToNative(retval) as Array<{ timestamp: bigint; income: bigint }>;
+  return raw.map((r) => ({ timestamp: Number(r.timestamp), income: BigInt(r.income) }));
+}
+
 /** Get configured split rules for a user (read-only). Returns [] on any error. */
 export async function getRules(publicKey: string): Promise<SplitRule[]> {
   const retval = await simulate(

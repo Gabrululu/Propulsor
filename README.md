@@ -22,6 +22,8 @@ Propulsor is a programmable financial management platform for the informal econo
 - **Agentic payments (x402)** — an autonomous agent detects incoming remittances the instant they land on-chain and executes the split without any user action, closing the window that social/family pressure could otherwise exploit. See [Agentic Payments Layer](./ARCHITECTURE.md#agentic-payments-layer).
 - **Yield** — users can deposit savings into **Blend**, **DeFindex** or **XOXNO** and withdraw at any time, signing from their own account. On testnet Blend and DeFindex use Blend's test USDC, separate from remittance USDC; XOXNO takes the same USDC remittances arrive in. See [ARCHITECTURE.md](./ARCHITECTURE.md#yield).
 - **Verifiable savings proofs** — users can prove savings claims (e.g. "my savings vault holds ≥ $50") with Groth16 proofs verified on-chain, bound to their account and checked against their on-chain vaults. Vault balances themselves are public on Stellar today, so these proofs do not hide them. See [ARCHITECTURE.md](./ARCHITECTURE.md#zk-privacy-layer).
+- **Saving streak and monthly summary** — the dashboard shows consecutive months saved (the same rule as the consistent-saving proof), badges, and what arrived each month; sharing the streak never includes amounts.
+- **Installable app and push notifications** — Propulsor installs on the phone (PWA) and can notify each device when the agent splits a payment.
 - **Voice accessibility** — key flows are narrated via ElevenLabs TTS for users with low digital literacy.
 - **Bilingual** — the product ships in Spanish and English (`src/lib/i18n`).
 

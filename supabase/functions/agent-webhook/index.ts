@@ -4,11 +4,79 @@
  * Receives POST events from the Railway agent monitor.
  * Authenticated with a shared secret (AGENT_WEBHOOK_SECRET).
  *
- * Inserts into agent_activity and updates agent_status.
+ * Inserts into agent_activity and updates agent_status, and sends a push
+ * notification to the user's devices when a split runs or fails.
  */
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { buildPushPayload } from "npm:@block65/webcrypto-web-push@2.0.0";
+
+// Pairs with VAPID_PUBLIC_KEY in src/lib/push.ts. The private key is the
+// VAPID_PRIVATE_KEY secret; without it, notifications are skipped.
+const VAPID_PUBLIC_KEY =
+  "BCfU-Es1iUVQOWVDVy-bOQLs4iQJqRCI6yiLxpl7s4HanqlJTSA2Dbz-4CfIuASkWOa9en2tRuYPbR8FNnbEhgQ";
+const VAPID_SUBJECT = "https://propulsor.lovable.app";
+
+interface PushNotice {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+}
+
+function noticeFor(eventType: string, amountUsdc?: number): PushNotice | null {
+  if (eventType === "split_executed") {
+    const amount = amountUsdc ? `${Number(amountUsdc).toFixed(2)} USDC` : "Tu ingreso";
+    return {
+      title: "Tu dinero ya está protegido 🛡️",
+      body: `Llegaron ${amount} y ya los separamos en tus bóvedas.`,
+      url: "/dashboard/bovedas",
+      tag: "split",
+    };
+  }
+  if (eventType === "agent_error") {
+    return {
+      title: "No pudimos separar tu ingreso",
+      body: "Abre Propulsor para revisarlo. Tu dinero sigue en tu cuenta.",
+      url: "/dashboard",
+      tag: "agent-error",
+    };
+  }
+  return null;
+}
+
+/**
+ * Best effort: a failed notification never fails the webhook. Subscriptions
+ * the push service says are gone (404/410) are deleted.
+ */
+async function notifyDevices(db: SupabaseClient, userId: string, notice: PushNotice) {
+  const privateKey = Deno.env.get("VAPID_PRIVATE_KEY");
+  if (!privateKey) return;
+  const { data: subscriptions } = await db
+    .from("push_subscriptions")
+    .select("endpoint, p256dh, auth")
+    .eq("user_id", userId);
+  const vapid = { subject: VAPID_SUBJECT, publicKey: VAPID_PUBLIC_KEY, privateKey };
+
+  await Promise.all((subscriptions ?? []).map(async (sub) => {
+    try {
+      const payload = await buildPushPayload(
+        { data: JSON.stringify(notice), options: { ttl: 24 * 60 * 60, urgency: "normal", topic: notice.tag } },
+        { endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+        vapid,
+      );
+      const res = await fetch(sub.endpoint, { ...payload, signal: AbortSignal.timeout(10_000) });
+      if (res.status === 404 || res.status === 410) {
+        await db.from("push_subscriptions").delete().eq("endpoint", sub.endpoint);
+      } else if (!res.ok) {
+        console.error("[agent-webhook] Push rejected:", res.status);
+      }
+    } catch (err) {
+      console.error("[agent-webhook] Push failed:", err instanceof Error ? err.message : String(err));
+    }
+  }));
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -166,6 +234,9 @@ serve(async (req) => {
           .eq("user_id", userId);
       }
     }
+
+    const notice = noticeFor(body.event_type, body.amount_usdc);
+    if (notice) await notifyDevices(adminSupabase, userId, notice);
 
     return new Response(JSON.stringify({ success: true }), {
       status: 200,

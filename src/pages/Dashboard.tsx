@@ -4,6 +4,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import SplitBar from "@/components/SplitBar";
 import TxRow from "@/components/TxRow";
 import AgentStatusCard from "@/components/agent/AgentStatusCard";
+import SavingsProgress from "@/components/SavingsProgress";
 import AgentActivityFeed from "@/components/agent/AgentActivityFeed";
 import AgentAuthorization from "@/components/agent/AgentAuthorization";
 import ZKProofPanel from "@/components/ZKProofPanel";
@@ -16,6 +17,7 @@ import { getHorizonServer } from "@/lib/stellar/client";
 import { useContracts } from "@/hooks/useContracts";
 import { useWallet } from "@/lib/stellar/WalletContext";
 import { useAuth } from "@/hooks/useAuth";
+import { VAULT_META, useVaultNames } from "@/lib/vaults";
 import { supabase } from "@/integrations/supabase/client";
 import { getCachedBalances, stroopsToUsdc, usdcToStroops } from "@/lib/stellar/contracts";
 import type { SplitRule, VaultBalance, VaultLock } from "@/lib/stellar/contracts";
@@ -31,11 +33,6 @@ const SPLIT_STEPS = [
   "Confirmando...",
 ];
 
-const VAULT_META = [
-  { name: "Hogar",       icon: "🏠", color: "pink"      as const, colorHex: "#ffb3c6" },
-  { name: "Fondo seguro",icon: "🔒", color: "mint"      as const, colorHex: "#b8f0c8" },
-  { name: "Meta grande", icon: "🚀", color: "pink-soft" as const, colorHex: "#e8a0b4" },
-];
 
 const toVaultAmounts = (balances: VaultBalance[]) => {
   const amounts = [0, 0, 0];
@@ -46,6 +43,7 @@ const toVaultAmounts = (balances: VaultBalance[]) => {
 const Dashboard = () => {
   const { publicKey, mode } = useWallet();
   const { user } = useAuth();
+  const vaultNames = useVaultNames(user?.id);
   const contracts = useContracts();
   const { balance } = useStellarBalance(publicKey);
   const { rate: penPerUsd } = useExchangeRate();
@@ -337,11 +335,17 @@ const Dashboard = () => {
           )}
           <div className="mt-6">
             <SplitBar
-              segments={VAULT_META.map((v) => ({ percentage: vaultBalances[VAULT_META.indexOf(v)] / (totalBalance || 1) * 100, color: v.color, label: v.name }))}
+              segments={VAULT_META.map((v) => ({ percentage: vaultBalances[VAULT_META.indexOf(v)] / (totalBalance || 1) * 100, color: v.color, label: vaultNames[VAULT_META.indexOf(v)] }))}
               height={8}
             />
           </div>
         </div>
+
+        {/* Streak, badges and monthly summary. Protected = the savings vaults, not Hogar */}
+        <SavingsProgress
+          publicKey={publicKey}
+          protectedUsdc={balancesLoading ? null : vaultBalances[1] + vaultBalances[2]}
+        />
 
         {/* Agent status + activity feed */}
         <AgentStatusCard authorized={agentAuthorization.authorized} />
@@ -390,12 +394,12 @@ const Dashboard = () => {
                 <div className="flex gap-4 flex-wrap">
                   {agentResult.vaultBreakdown.map((v) => (
                     <span key={v.vaultId} className="font-mono text-xs text-foreground">
-                      {VAULT_META[v.vaultId]?.name ?? `Bóveda ${v.vaultId + 1}`}:{" "}
+                      {vaultNames[v.vaultId] ?? `Bóveda ${v.vaultId + 1}`}:{" "}
                       <span className="text-mint">
                         ${(Number(v.balance) / 10_000_000).toFixed(2)}
                       </span>
                       {v.vaultId === 2 && (
-                        <span className="text-[0.6rem] text-mint ml-1">→ rendimiento extra</span>
+                        <span className="text-[0.6rem] text-mint ml-1">→ puede generar rendimiento</span>
                       )}
                     </span>
                   ))}
@@ -422,7 +426,7 @@ const Dashboard = () => {
               >
                 <div className="flex items-center gap-2 mb-2">
                   <span>{v.icon}</span>
-                  <span className="text-sm font-bold uppercase" style={{ color: v.colorHex }}>{v.name}</span>
+                  <span className="text-sm font-bold uppercase" style={{ color: v.colorHex }}>{vaultNames[i]}</span>
                   <span className="ml-auto text-xs font-mono text-body-muted">{pct}%</span>
                 </div>
 
@@ -451,16 +455,16 @@ const Dashboard = () => {
 
                 {lock?.goal_amount && (
                   <p className="text-xs font-mono text-dimmed mt-1">
-                    Meta: ${stroopsToUsdc(lock.goal_amount).toFixed(2)} · {((vaultBalances[i] / stroopsToUsdc(lock.goal_amount)) * 100).toFixed(0)}%
+                    Meta: ${stroopsToUsdc(lock.goal_amount).toFixed(2)} · {Math.min(100, (stroopsToUsdc(lock.locked_amount) / stroopsToUsdc(lock.goal_amount)) * 100).toFixed(0)}%
                   </p>
                 )}
 
-                {/* vault_2 — Blend yield integration indicator */}
+                {/* vault_2 — the user can put it to work in Bóvedas (YieldPanel) */}
                 {i === 2 && (
                   <div className="flex items-center gap-1 mt-2">
                     <span className="text-[0.6rem]">💰</span>
                     <span className="font-mono text-[0.55rem] text-mint uppercase tracking-wider">
-                      Rendimiento automático
+                      Puede generar rendimiento
                     </span>
                   </div>
                 )}
