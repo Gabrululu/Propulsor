@@ -15,7 +15,7 @@ import { buildPushPayload } from "npm:@block65/webcrypto-web-push@2.0.0";
 // Pairs with VAPID_PUBLIC_KEY in src/lib/push.ts. The private key is the
 // VAPID_PRIVATE_KEY secret; without it, notifications are skipped.
 const VAPID_PUBLIC_KEY =
-  "BCfU-Es1iUVQOWVDVy-bOQLs4iQJqRCI6yiLxpl7s4HanqlJTSA2Dbz-4CfIuASkWOa9en2tRuYPbR8FNnbEhgQ";
+  "BIjWJJbu8zin7l_odjPeBBotUAw9T9A87ozXZfbRDA_fzTIO330V6_RZwg45qR15MYth-mEHJWT8rjRv0hf5jjA";
 const VAPID_SUBJECT = "https://propulsor.lovable.app";
 
 interface PushNotice {

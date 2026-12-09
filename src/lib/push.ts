@@ -9,7 +9,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { getServiceWorker, isIOS, isStandalone } from "./pwa";
 
 export const VAPID_PUBLIC_KEY =
-  "BCfU-Es1iUVQOWVDVy-bOQLs4iQJqRCI6yiLxpl7s4HanqlJTSA2Dbz-4CfIuASkWOa9en2tRuYPbR8FNnbEhgQ";
+  "BIjWJJbu8zin7l_odjPeBBotUAw9T9A87ozXZfbRDA_fzTIO330V6_RZwg45qR15MYth-mEHJWT8rjRv0hf5jjA";
 
 /**
  * - unsupported: this browser can't receive push, or the app isn't the published one
