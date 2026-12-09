@@ -24,6 +24,10 @@ import {
   checkRelease,
   releaseVault,
   addToLock,
+  changeLock,
+  cancelLock,
+  discardLockChange,
+  getPendingLockChange,
   getLock,
   getTimeRemaining,
   getAgent,
@@ -53,6 +57,10 @@ export function useContracts() {
     getLock: (vaultId: number) => {
       if (!publicKey) return Promise.resolve(null);
       return getLock(publicKey, vaultId);
+    },
+    getPendingLockChange: (vaultId: number) => {
+      if (!publicKey) return Promise.resolve(null);
+      return getPendingLockChange(publicKey, vaultId);
     },
     getTimeRemaining: (vaultId: number) => {
       if (!publicKey) return Promise.resolve(0);
@@ -123,6 +131,23 @@ export function useContracts() {
     ) => {
       if (!publicKey) throw new Error("Wallet no conectada");
       return addToLock(publicKey, vaultId, amount, makeSign(pin), onProgress);
+    },
+    changeLock: (
+      vaultId: number,
+      unlockTimestamp: number | null,
+      goalAmount: bigint | null,
+      pin?: string,
+    ) => {
+      if (!publicKey) throw new Error("Wallet no conectada");
+      return changeLock(publicKey, vaultId, unlockTimestamp, goalAmount, makeSign(pin));
+    },
+    cancelLock: (vaultId: number, pin?: string) => {
+      if (!publicKey) throw new Error("Wallet no conectada");
+      return cancelLock(publicKey, vaultId, makeSign(pin));
+    },
+    discardLockChange: (vaultId: number, pin?: string) => {
+      if (!publicKey) throw new Error("Wallet no conectada");
+      return discardLockChange(publicKey, vaultId, makeSign(pin));
     },
   };
 }

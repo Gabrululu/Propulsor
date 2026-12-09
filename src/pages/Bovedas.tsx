@@ -5,7 +5,15 @@ import VaultCard from "@/components/VaultCard";
 import YieldPanel from "@/components/YieldPanel";
 import { useWallet } from "@/lib/stellar/WalletContext";
 import { useContracts } from "@/hooks/useContracts";
-import { stroopsToUsdc, usdcToStroops, formatTimeRemaining } from "@/lib/stellar/contracts";
+import {
+  stroopsToUsdc,
+  usdcToStroops,
+  formatTimeRemaining,
+  isStricterLock,
+  LOCK_CHANGE_DELAY_S,
+  type PendingLockChange,
+  type VaultLock,
+} from "@/lib/stellar/contracts";
 import { toast } from "@/hooks/use-toast";
 import { userError } from "@/lib/userErrors";
 import { useAuth } from "@/hooks/useAuth";
@@ -23,7 +31,23 @@ interface VaultData {
   unlockDate?: string;
   goalAmount?: number;
   lockedAmount?: number;
+  lock: VaultLock | null;
+  pending: PendingLockChange | null;
   timeRemaining: number;
+}
+
+const dateInput = (ts: bigint) => new Date(Number(ts) * 1000).toISOString().slice(0, 10);
+const formatDate = (ts: number | bigint) =>
+  new Date(Number(ts) * 1000).toLocaleDateString("es-PE", { day: "numeric", month: "short", year: "numeric" });
+
+/** One line for the vault card: what will change and when. */
+function describePending(p: PendingLockChange): string {
+  const when = formatDate(p.effective_at);
+  if (p.cancel) return `Se podrá liberar el ${when}`;
+  const parts: string[] = [];
+  parts.push(p.unlock_timestamp !== null ? `fecha ${formatDate(p.unlock_timestamp)}` : "sin fecha");
+  parts.push(p.goal_amount !== null ? `meta $${stroopsToUsdc(p.goal_amount).toFixed(2)}` : "sin meta");
+  return `Cambia a ${parts.join(" y ")} el ${when}`;
 }
 
 // Last vaults shown in this session, to paint instantly when returning to the tab
@@ -69,6 +93,21 @@ const Bovedas = () => {
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState("");
 
+  // Change lock modal state (TimeVault v2)
+  const [changeModal, setChangeModal] = useState<{ vaultId: number; name: string; lock: VaultLock } | null>(null);
+  const [changeDate, setChangeDate] = useState("");
+  const [changeGoal, setChangeGoal] = useState("");
+  const [changeCancel, setChangeCancel] = useState(false);
+  const [changePin, setChangePin] = useState("");
+  const [changing, setChanging] = useState(false);
+  const [changeError, setChangeError] = useState("");
+
+  // Discard pending change modal state
+  const [discardModal, setDiscardModal] = useState<{ vaultId: number; name: string } | null>(null);
+  const [discardPin, setDiscardPin] = useState("");
+  const [discarding, setDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState("");
+
   const isCustodial = mode === "custodial";
 
   const loading_ = useRef(false);
@@ -93,9 +132,13 @@ const Bovedas = () => {
           const pct = ruleEntry?.percentage ?? 0;
 
           const lock = locks[i];
-          const [canRelease, timeRemaining] = lock
-            ? await Promise.all([contracts.checkRelease(i), contracts.getTimeRemaining(i)])
-            : [false, 0];
+          const [canRelease, timeRemaining, pending] = lock
+            ? await Promise.all([
+                contracts.checkRelease(i),
+                contracts.getTimeRemaining(i),
+                contracts.getPendingLockChange(i),
+              ])
+            : [false, 0, null];
 
           let unlockDate: string | undefined;
           if (lock?.unlock_timestamp) {
@@ -116,6 +159,8 @@ const Bovedas = () => {
             unlockDate,
             goalAmount: goalUsdc,
             lockedAmount: lock ? stroopsToUsdc(lock.locked_amount) : undefined,
+            lock,
+            pending,
             timeRemaining,
           };
         })
@@ -293,6 +338,96 @@ const Bovedas = () => {
     }
   };
 
+  // ── Change lock (TimeVault v2) ───────────────────────────
+  const openChange = (v: VaultData) => {
+    if (!v.lock) return;
+    setChangeModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id], lock: v.lock });
+    setChangeDate(v.lock.unlock_timestamp !== null ? dateInput(v.lock.unlock_timestamp) : "");
+    setChangeGoal(v.lock.goal_amount !== null ? stroopsToUsdc(v.lock.goal_amount).toFixed(2) : "");
+    setChangeCancel(false);
+    setChangePin("");
+    setChangeError("");
+  };
+  const closeChange = () => { setChangeModal(null); setChangePin(""); setChangeError(""); };
+
+  // Unchanged fields keep the exact on-chain values, so only real edits count.
+  const requestedConditions = (lock: VaultLock) => {
+    const unlockTs =
+      changeDate === ""
+        ? null
+        : lock.unlock_timestamp !== null && changeDate === dateInput(lock.unlock_timestamp)
+          ? lock.unlock_timestamp
+          : BigInt(Math.floor(new Date(changeDate).getTime() / 1000));
+    const goal =
+      changeGoal.trim() === ""
+        ? null
+        : lock.goal_amount !== null && changeGoal === stroopsToUsdc(lock.goal_amount).toFixed(2)
+          ? lock.goal_amount
+          : usdcToStroops(parseFloat(changeGoal));
+    return { unlockTs, goal };
+  };
+  const changePreview = (() => {
+    if (!changeModal) return null;
+    if (changeCancel) return "delayed" as const;
+    const { unlockTs, goal } = requestedConditions(changeModal.lock);
+    if (unlockTs === null && goal === null) return "invalid" as const;
+    if (unlockTs === changeModal.lock.unlock_timestamp && goal === changeModal.lock.goal_amount) return "same" as const;
+    return isStricterLock(changeModal.lock, unlockTs, goal) ? ("now" as const) : ("delayed" as const);
+  })();
+  const effectiveDate = formatDate(Math.floor(Date.now() / 1000) + LOCK_CHANGE_DELAY_S);
+
+  const handleChange = async () => {
+    if (!changeModal) return;
+    if (changePreview === "invalid") { setChangeError("Elige una fecha, una meta, o ambas."); return; }
+    if (changePreview === "same") { closeChange(); return; }
+    const { unlockTs, goal } = requestedConditions(changeModal.lock);
+    if (!changeCancel && goal !== null && goal <= 0n) { setChangeError("La meta tiene que ser mayor que cero."); return; }
+    if (isCustodial && changePin.length < 4) return;
+    setChanging(true);
+    setChangeError("");
+    try {
+      const { effectiveAt } = changeCancel
+        ? await contracts.cancelLock(changeModal.vaultId, isCustodial ? changePin : undefined)
+        : await contracts.changeLock(
+            changeModal.vaultId,
+            unlockTs === null ? null : Number(unlockTs),
+            goal,
+            isCustodial ? changePin : undefined,
+          );
+      const immediate = effectiveAt <= Math.floor(Date.now() / 1000) + 60;
+      toast({
+        title: immediate ? "🔒 Bloqueo actualizado" : "⏳ Cambio programado",
+        description: immediate
+          ? "Tus nuevas condiciones ya están activas."
+          : `Se aplicará el ${formatDate(effectiveAt)}. Hasta entonces puedes deshacerlo.`,
+      });
+      closeChange();
+      await loadVaults();
+    } catch (err) {
+      setChangeError(userError(err));
+    } finally {
+      setChanging(false);
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (!discardModal) return;
+    if (isCustodial && discardPin.length < 4) return;
+    setDiscarding(true);
+    setDiscardError("");
+    try {
+      await contracts.discardLockChange(discardModal.vaultId, isCustodial ? discardPin : undefined);
+      toast({ title: "✓ Cambio deshecho", description: "Tu bloqueo sigue como estaba." });
+      setDiscardModal(null);
+      setDiscardPin("");
+      await loadVaults();
+    } catch (err) {
+      setDiscardError(userError(err));
+    } finally {
+      setDiscarding(false);
+    }
+  };
+
   return (
     <DashboardLayout>
       <div className="p-6 md:p-10 max-w-5xl pb-24 md:pb-10">
@@ -344,6 +479,9 @@ const Bovedas = () => {
                 onLock={() => setLockModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id] })}
                 onRelease={() => setReleaseModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id] })}
                 onAdd={v.isLocked ? () => openAddModal(v.vault_id) : undefined}
+                onChangeLock={v.isLocked && v.lock ? () => openChange(v) : undefined}
+                pendingChange={v.pending ? describePending(v.pending) : undefined}
+                onDiscardChange={v.pending ? () => { setDiscardPin(""); setDiscardError(""); setDiscardModal({ vaultId: v.vault_id, name: vaultNames[v.vault_id] }); } : undefined}
               />
             ))}
           </div>
@@ -539,6 +677,154 @@ const Bovedas = () => {
               </>
             ) : (
               <p className="font-mono text-xs text-pink animate-pulse py-4">Agregando fondos...</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Change Lock Modal (TimeVault v2) ──────────────── */}
+      {changeModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="change-lock-title"
+            className="bg-card-dark border border-pink-subtle rounded-sm w-full max-w-md p-6 max-h-[90vh] overflow-y-auto"
+          >
+            <h3 id="change-lock-title" className="font-bold text-foreground mb-1">Cambiar bloqueo</h3>
+            <p className="text-body-muted text-xs font-mono mb-5">
+              {changeModal.name} · Alargar la fecha o subir la meta se aplica al instante. Acortar, bajar la meta o cancelar se aplica en 7 días, y puedes deshacerlo antes.
+            </p>
+
+            {!changing ? (
+              <>
+                {!changeCancel ? (
+                  <>
+                    <label htmlFor="change-date" className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1">
+                      Fecha de desbloqueo (vacía = sin fecha)
+                    </label>
+                    <input
+                      id="change-date"
+                      type="date"
+                      value={changeDate}
+                      onChange={(e) => setChangeDate(e.target.value)}
+                      className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-sm focus:outline-none focus:ring-1 focus:ring-primary mb-4"
+                    />
+                    <label htmlFor="change-goal" className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1">
+                      Meta en USDC (vacía = sin meta)
+                    </label>
+                    <input
+                      id="change-goal"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={changeGoal}
+                      onChange={(e) => setChangeGoal(e.target.value)}
+                      className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-sm font-mono focus:outline-none focus:ring-1 focus:ring-primary mb-4"
+                    />
+                  </>
+                ) : (
+                  <p className="text-sm text-foreground mb-4">
+                    Tu bóveda se podrá liberar el <strong>{effectiveDate}</strong>, sin importar la fecha ni la meta. Hasta ese día sigue bloqueada y puedes deshacerlo.
+                  </p>
+                )}
+
+                <p role="status" className="text-xs font-mono mb-4 text-body-muted">
+                  {changePreview === "now" && "✓ Es más estricto: se aplica al instante."}
+                  {changePreview === "delayed" && !changeCancel && `⏳ Se aplicará el ${effectiveDate}. Hasta entonces tu bóveda sigue como está.`}
+                  {changePreview === "same" && "Sin cambios todavía."}
+                  {changePreview === "invalid" && "Necesitas una fecha, una meta, o ambas."}
+                </p>
+
+                {isCustodial && changePreview !== "same" && changePreview !== "invalid" && (
+                  <>
+                    <label htmlFor="change-pin" className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1">
+                      PIN de confirmación
+                    </label>
+                    <input
+                      id="change-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={changePin}
+                      onChange={(e) => setChangePin(e.target.value.replace(/\D/g, ""))}
+                      className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-center text-xl tracking-[1rem] focus:outline-none focus:ring-1 focus:ring-primary mb-4"
+                      placeholder="••••"
+                    />
+                  </>
+                )}
+
+                {changeError && <p role="alert" className="text-xs font-mono text-dimmed mb-3">{changeError}</p>}
+                <div className="flex gap-3">
+                  <button onClick={closeChange} className="flex-1 btn-outline-pink text-xs py-2.5 rounded-sm">
+                    Volver
+                  </button>
+                  <button
+                    onClick={handleChange}
+                    disabled={changePreview === "invalid" || (isCustodial && changePreview !== "same" && changePin.length < 4)}
+                    className="flex-1 btn-pink text-xs py-2.5 rounded-sm disabled:opacity-40"
+                  >
+                    {changeCancel ? "Programar cancelación →" : "Guardar →"}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setChangeCancel(!changeCancel); setChangeError(""); }}
+                  className="w-full text-xs font-mono text-body-muted underline mt-4 min-h-11"
+                >
+                  {changeCancel ? "Mejor cambiar la fecha o la meta" : "Quiero cancelar el bloqueo"}
+                </button>
+              </>
+            ) : (
+              <p className="font-mono text-xs text-pink animate-pulse py-4">Guardando en Stellar...</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Discard Pending Change Modal ──────────────────── */}
+      {discardModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center z-50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="discard-title" className="bg-card-dark border border-pink-subtle rounded-sm w-full max-w-md p-6">
+            <h3 id="discard-title" className="font-bold text-foreground mb-1">Deshacer cambio</h3>
+            <p className="text-body-muted text-xs font-mono mb-5">
+              {discardModal.name} · Tu bloqueo se queda con sus condiciones actuales.
+            </p>
+            {!discarding ? (
+              <>
+                {isCustodial && (
+                  <>
+                    <label htmlFor="discard-pin" className="block text-xs font-mono text-muted-foreground uppercase tracking-widest mb-1">
+                      PIN de confirmación
+                    </label>
+                    <input
+                      id="discard-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={discardPin}
+                      onChange={(e) => setDiscardPin(e.target.value.replace(/\D/g, ""))}
+                      className="w-full bg-card border border-border rounded-sm px-4 py-3 text-foreground text-center text-xl tracking-[1rem] focus:outline-none focus:ring-1 focus:ring-primary mb-4"
+                      placeholder="••••"
+                    />
+                  </>
+                )}
+                {discardError && <p role="alert" className="text-xs font-mono text-dimmed mb-3">{discardError}</p>}
+                <div className="flex gap-3">
+                  <button onClick={() => setDiscardModal(null)} className="flex-1 btn-outline-pink text-xs py-2.5 rounded-sm">
+                    Volver
+                  </button>
+                  <button
+                    onClick={handleDiscard}
+                    disabled={isCustodial && discardPin.length < 4}
+                    className="flex-1 btn-pink text-xs py-2.5 rounded-sm disabled:opacity-40"
+                  >
+                    Deshacer →
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="font-mono text-xs text-pink animate-pulse py-4">Deshaciendo...</p>
             )}
           </div>
         </div>

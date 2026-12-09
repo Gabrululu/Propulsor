@@ -568,6 +568,136 @@ export async function getLock(
   }
 }
 
+// ── TimeVault v2: changing a lock ────────────────────────
+// Tightening (later date, higher goal, dropping a condition) applies at once.
+// Relaxing or cancelling waits LOCK_CHANGE_DELAY_S; until then it can be undone.
+
+/** Mirrors CHANGE_DELAY in contracts/time_vault. */
+export const LOCK_CHANGE_DELAY_S = 7 * 24 * 60 * 60;
+
+export interface PendingLockChange {
+  unlock_timestamp: bigint | null;
+  goal_amount: bigint | null;
+  cancel: boolean;
+  requested_at: bigint;
+  effective_at: bigint;
+}
+
+/** Same rule as is_stricter in the contract: release needs ANY condition. */
+export function isStricterLock(
+  lock: Pick<VaultLock, "unlock_timestamp" | "goal_amount">,
+  unlockTimestamp: bigint | null,
+  goalAmount: bigint | null,
+): boolean {
+  const timeOk =
+    unlockTimestamp === null ||
+    (lock.unlock_timestamp !== null && unlockTimestamp >= lock.unlock_timestamp);
+  const goalOk =
+    goalAmount === null ||
+    (lock.goal_amount !== null && goalAmount >= lock.goal_amount);
+  return timeOk && goalOk;
+}
+
+/** TimeVault contract errors → codes userError() explains. */
+function lockChangeError(err: unknown): never {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = /Error\(Contract, #(\d+)\)/.exec(msg)?.[1];
+  const mapped: Record<string, string> = {
+    "3": "LOCK_INVALID_CONDITIONS",
+    "6": "LOCK_DATE_PAST",
+    "7": "LOCK_NO_PENDING_CHANGE",
+    "8": "LOCK_NO_CHANGE",
+  };
+  if (code && mapped[code]) throw new Error(mapped[code]);
+  throw err;
+}
+
+/**
+ * Change a lock's conditions. Returns when it applies (unix seconds):
+ * about now if stricter, now + LOCK_CHANGE_DELAY_S otherwise.
+ */
+export async function changeLock(
+  publicKey: string,
+  vaultId: number,
+  unlockTimestamp: number | null,
+  goalAmount: bigint | null,
+  signFn: SignFn,
+  onProgress?: ProgressFn,
+): Promise<{ txHash: string; effectiveAt: number }> {
+  const { returnValue, txHash } = await invoke(
+    VAULT_CONTRACT_ID,
+    "change_lock",
+    [
+      addressVal(publicKey),
+      S.nativeToScVal(vaultId, { type: "u32" }),
+      optU64(unlockTimestamp),
+      optI128(goalAmount),
+    ],
+    publicKey,
+    signFn,
+    onProgress,
+  ).catch(lockChangeError);
+  return { txHash, effectiveAt: Number(S.scValToNative(returnValue)) };
+}
+
+/** Ask to end a lock early; releasable after LOCK_CHANGE_DELAY_S. */
+export async function cancelLock(
+  publicKey: string,
+  vaultId: number,
+  signFn: SignFn,
+  onProgress?: ProgressFn,
+): Promise<{ txHash: string; effectiveAt: number }> {
+  const { returnValue, txHash } = await invoke(
+    VAULT_CONTRACT_ID,
+    "cancel_lock",
+    [addressVal(publicKey), S.nativeToScVal(vaultId, { type: "u32" })],
+    publicKey,
+    signFn,
+    onProgress,
+  ).catch(lockChangeError);
+  return { txHash, effectiveAt: Number(S.scValToNative(returnValue)) };
+}
+
+/** Undo a change that is still waiting. */
+export async function discardLockChange(
+  publicKey: string,
+  vaultId: number,
+  signFn: SignFn,
+  onProgress?: ProgressFn,
+): Promise<string> {
+  const { txHash } = await invoke(
+    VAULT_CONTRACT_ID,
+    "discard_change",
+    [addressVal(publicKey), S.nativeToScVal(vaultId, { type: "u32" })],
+    publicKey,
+    signFn,
+    onProgress,
+  ).catch(lockChangeError);
+  return txHash;
+}
+
+export async function getPendingLockChange(
+  publicKey: string,
+  vaultId: number,
+): Promise<PendingLockChange | null> {
+  const retval = await simulate(
+    VAULT_CONTRACT_ID,
+    "get_pending_change",
+    [addressVal(publicKey), S.nativeToScVal(vaultId, { type: "u32" })],
+    publicKey,
+  );
+  if (!retval) return null;
+  const raw = S.scValToNative(retval) as Record<string, unknown> | null;
+  if (!raw) return null;
+  return {
+    unlock_timestamp: raw.unlock_timestamp != null ? BigInt(raw.unlock_timestamp as bigint) : null,
+    goal_amount: raw.goal_amount != null ? BigInt(raw.goal_amount as bigint) : null,
+    cancel: Boolean(raw.cancel),
+    requested_at: BigInt(raw.requested_at as bigint),
+    effective_at: BigInt(raw.effective_at as bigint),
+  };
+}
+
 /**
  * Seconds remaining until the time lock expires.
  * Negative = already past. 0 = no lock or no time condition.

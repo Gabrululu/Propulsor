@@ -16,6 +16,9 @@ interface VaultCardProps {
   onLock?: () => void;
   onRelease?: () => void;
   onAdd?: () => void;
+  onChangeLock?: () => void;
+  pendingChange?: string;       // a relaxation waiting for its 7 days
+  onDiscardChange?: () => void;
 }
 
 const colorTextMap = {
@@ -39,6 +42,9 @@ const VaultCard = ({
   onLock,
   onRelease,
   onAdd,
+  onChangeLock,
+  pendingChange,
+  onDiscardChange,
 }: VaultCardProps) => {
   // The contract releases on a goal when the LOCKED amount reaches it; new
   // splits raise the balance but not the lock until the user adds them.
@@ -120,6 +126,17 @@ const VaultCard = ({
         </p>
       )}
 
+      {pendingChange && (
+        <div className="mt-3 p-2 rounded-sm bg-deep flex flex-wrap items-center gap-2">
+          <span className="text-xs font-mono text-body-muted flex-1 min-w-0">⏳ {pendingChange}</span>
+          {onDiscardChange && (
+            <button type="button" onClick={onDiscardChange} className="text-xs font-mono text-pink underline min-h-11 px-1">
+              Deshacer
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Action buttons */}
       <div className="flex gap-2 mt-4">
         {/* Bloquear / Agregar fondos */}
@@ -161,6 +178,11 @@ const VaultCard = ({
           </button>
         )}
       </div>
+      {onChangeLock && (
+        <button type="button" onClick={onChangeLock} className="w-full text-xs font-mono text-body-muted underline mt-3 min-h-11">
+          Cambiar fecha, meta o cancelar
+        </button>
+      )}
     </div>
   );
 };

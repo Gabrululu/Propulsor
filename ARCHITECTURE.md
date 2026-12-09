@@ -158,7 +158,7 @@ $$\text{vault}_i = \text{income} \times \frac{p_i}{100}, \quad \sum_{i=1}^{n} p_
 
 $$\text{release} = \begin{cases} \text{true} & \text{if } t \geq t_{\text{unlock}} \\ \text{true} & \text{if } \text{balance} \geq \text{goal} \\ \text{false} & \text{otherwise} \end{cases}$$
 
-Here *balance* is the lock's own `locked_amount`, not the vault balance: it grows only through `add_to_lock`, so new splits count toward a goal once the user adds them (the Vaults page shows how much is not counted yet and suggests that amount). A lock's date and goal can't be changed or cancelled today; it can only grow or be released.
+Here *balance* is the lock's own `locked_amount`, not the vault balance: it grows only through `add_to_lock`, so new splits count toward a goal once the user adds them (the Vaults page shows how much is not counted yet and suggests that amount). **Changing a lock (v2).** `change_lock` sets new conditions and `cancel_lock` asks to end the lock. A change that is stricter (later date, higher goal, or dropping one of the conditions, since release needs only one) applies at once. Anything else waits `CHANGE_DELAY` (7 days) as a `PendingChange`: until then the lock keeps its conditions, `discard_change` undoes it, and a new request replaces it. Once the wait is over, every read and write treats the change as applied, so nobody has to call anything for it to take effect. The wait takes the pressure of the moment out of the decision without trapping anyone when life changes. Vaults shows a pending change on the card with a Deshacer button; `isStricterLock` in `src/lib/stellar/contracts.ts` mirrors the contract's rule so the screen says beforehand whether a change is immediate or scheduled.
 
 **Custody.** Neither contract holds tokens. SplitProtocol keeps the per-vault accounting and TimeVault the lock commitment; the USDC stays in the user's own account. The lock is a commitment the app enforces, not an escrow.
 
@@ -187,8 +187,11 @@ Deployed 2026-11-07 with no admin: a user authorizes one agent with `authorize_a
 
 | Field | Value |
 |---|---|
-| Contract ID | `CCOJ5A4NDHJ7ANSXVDKG63TSTXGJHWCZGCBDHF5KAGLBGFHVHJKJPMTG` |
-| Lab | [View on Stellar Lab](https://lab.stellar.org/r/testnet/contract/CCOJ5A4NDHJ7ANSXVDKG63TSTXGJHWCZGCBDHF5KAGLBGFHVHJKJPMTG) |
+| Contract ID | `CCYDDYWACECSPSKDPALZI6AYNEZRPDPUQNPT23RK6466LWFJKFDGORPP` |
+| Lab | [View on Stellar Lab](https://lab.stellar.org/r/testnet/contract/CCYDDYWACECSPSKDPALZI6AYNEZRPDPUQNPT23RK6466LWFJKFDGORPP) |
+| Admin (`upgrade` only) | `GCAA2NTZ4UQSNW4RR6BZVXZKOPK3WEXETOSLICUZFGZ6VYI7XTFY42YN` |
+
+v2 deployed 2026-12-09 with `change_lock`, `cancel_lock`, `discard_change` and `get_pending_change`. The admin key of the first deployment (`CCOJ5A4N…`) was lost, so v2 is a new address rather than an upgrade; locks made on the old contract stay there. Built with stellar-cli 30.0.1.
 
 ### Testnet Verification
 
@@ -493,7 +496,7 @@ VITE_SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 # Soroban Contract IDs. Only scripts/check-stellar.mjs reads these: the app uses
 # the constants in src/lib/stellar/client.ts
 VITE_SPLIT_CONTRACT_ID=CDGPRA63HQC75LNH6KRUSQPLRZPERTNSBVY3I4UEAKCPHEXHDYEMKEPT
-VITE_VAULT_CONTRACT_ID=CCOJ5A4NDHJ7ANSXVDKG63TSTXGJHWCZGCBDHF5KAGLBGFHVHJKJPMTG
+VITE_VAULT_CONTRACT_ID=CCYDDYWACECSPSKDPALZI6AYNEZRPDPUQNPT23RK6466LWFJKFDGORPP
 VITE_ZK_VERIFIER_CONTRACT_ID=CCJK5UO5PGB6S223O2UY6LM6ZDDDQHQ2RQULQ72ICWR76CVJNKUF2KKE
 VITE_CONSISTENT_SAVING_VERIFIER_CONTRACT_ID=CA23PPSGHDQNJ5E2ZDS3HVZ4ZO3VEMTEEKLC5C4DKZK77QOJFW2IHREE
 

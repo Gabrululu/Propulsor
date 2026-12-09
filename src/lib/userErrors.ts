@@ -28,6 +28,26 @@ export function userError(error: unknown, language: Language = "es"): string {
       "We could not activate your test account after several attempts. Check your connection and try again.",
     ],
     [
+      /LOCK_NO_CHANGE/,
+      "Esas condiciones son las mismas que ya tiene tu bóveda, o ya puedes liberarla sin esperar.",
+      "Those are the conditions your vault already has, or you can already release it without waiting.",
+    ],
+    [
+      /LOCK_NO_PENDING_CHANGE/,
+      "No hay ningún cambio esperando: puede que ya se haya aplicado. Recarga la página.",
+      "There is no change waiting: it may have already applied. Reload the page.",
+    ],
+    [
+      /LOCK_DATE_PAST/,
+      "La fecha tiene que ser posterior a hoy.",
+      "The date must be after today.",
+    ],
+    [
+      /LOCK_INVALID_CONDITIONS/,
+      "Elige una fecha, una meta mayor que cero, o ambas.",
+      "Choose a date, a goal above zero, or both.",
+    ],
+    [
       /PROFILE_SAVE_FAILED/i,
       "No pudimos guardar tu perfil. Comprueba tu conexión y vuelve a intentarlo.",
       "We could not save your profile. Check your connection and try again.",

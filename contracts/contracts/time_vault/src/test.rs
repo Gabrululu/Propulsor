@@ -223,3 +223,177 @@ fn test_dual_condition_time_unlocks_first() {  // was test 10, now test 13
     let released = client.release_vault(&user, &1u32);
     assert_eq!(released, 1_000);
 }
+
+// ---------------------------------------------------------------------------
+// v2 — changing a lock: tighten now, relax after CHANGE_DELAY
+// ---------------------------------------------------------------------------
+
+const DAY: u64 = 24 * 60 * 60;
+
+fn locked_client(env: &Env, user: &Address) -> TimeVaultClient<'static> {
+    let id = env.register(TimeVault, (Address::generate(env),));
+    let client = TimeVaultClient::new(env, &id);
+    client.lock_vault(user, &1u32, &100_i128, &Some(BASE_TS + 30 * DAY), &Some(1_000_i128));
+    client
+}
+
+#[test]
+fn test_change_stricter_applies_now() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+
+    // Later date, higher goal → immediate
+    let at = client.change_lock(&user, &1u32, &Some(BASE_TS + 60 * DAY), &Some(2_000_i128));
+    assert_eq!(at, BASE_TS);
+    let lock = client.get_lock(&user, &1u32).unwrap();
+    assert_eq!(lock.unlock_timestamp, Some(BASE_TS + 60 * DAY));
+    assert_eq!(lock.goal_amount, Some(2_000));
+    assert!(client.get_pending_change(&user, &1u32).is_none());
+
+    // Dropping a condition is one less way out → also immediate
+    let at = client.change_lock(&user, &1u32, &Some(BASE_TS + 60 * DAY), &None);
+    assert_eq!(at, BASE_TS);
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().goal_amount, None);
+}
+
+#[test]
+fn test_change_looser_waits_then_applies() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+
+    // Earlier date → scheduled, lock unchanged meanwhile
+    let at = client.change_lock(&user, &1u32, &Some(BASE_TS + 2 * DAY), &Some(1_000_i128));
+    assert_eq!(at, BASE_TS + CHANGE_DELAY);
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().unlock_timestamp, Some(BASE_TS + 30 * DAY));
+    assert!(client.get_pending_change(&user, &1u32).is_some());
+
+    // Day 3: the new date has passed, but the wait has not → still locked
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + 3 * DAY);
+    assert!(!client.check_release(&user, &1u32));
+
+    // Day 7: the change took effect and its date is already past
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY);
+    assert!(client.get_pending_change(&user, &1u32).is_none());
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().unlock_timestamp, Some(BASE_TS + 2 * DAY));
+    assert!(client.check_release(&user, &1u32));
+    assert_eq!(client.release_vault(&user, &1u32), 100);
+}
+
+#[test]
+fn test_adding_a_condition_is_looser() {
+    let (env, user) = make_env();
+    let id = env.register(TimeVault, (Address::generate(&env),));
+    let client = TimeVaultClient::new(&env, &id);
+    client.lock_vault(&user, &0u32, &100_i128, &None, &Some(1_000_i128));
+
+    // A date gives a second way out, even if far away → must wait
+    let at = client.change_lock(&user, &0u32, &Some(BASE_TS + 365 * DAY), &Some(1_000_i128));
+    assert_eq!(at, BASE_TS + CHANGE_DELAY);
+    assert_eq!(client.get_lock(&user, &0u32).unwrap().unlock_timestamp, None);
+}
+
+#[test]
+fn test_lower_goal_waits() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    let at = client.change_lock(&user, &1u32, &Some(BASE_TS + 30 * DAY), &Some(100_i128));
+    assert_eq!(at, BASE_TS + CHANGE_DELAY);
+    // locked_amount (100) would meet the new goal, but not before the wait
+    assert!(!client.check_release(&user, &1u32));
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY);
+    assert!(client.check_release(&user, &1u32));
+}
+
+#[test]
+fn test_discard_change_keeps_lock() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    client.change_lock(&user, &1u32, &Some(BASE_TS + DAY), &None);
+    client.discard_change(&user, &1u32);
+    assert!(client.get_pending_change(&user, &1u32).is_none());
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY + DAY);
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().unlock_timestamp, Some(BASE_TS + 30 * DAY));
+    assert!(!client.check_release(&user, &1u32));
+
+    // Nothing left to discard
+    assert_eq!(client.try_discard_change(&user, &1u32), Err(Ok(err(VaultError::NoPendingChange))));
+}
+
+#[test]
+fn test_tightening_drops_pending_relaxation() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    client.change_lock(&user, &1u32, &Some(BASE_TS + DAY), &Some(1_000_i128));
+    client.change_lock(&user, &1u32, &Some(BASE_TS + 40 * DAY), &Some(1_000_i128));
+    assert!(client.get_pending_change(&user, &1u32).is_none());
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY + DAY);
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().unlock_timestamp, Some(BASE_TS + 40 * DAY));
+}
+
+#[test]
+fn test_cancel_lock_after_wait() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    let at = client.cancel_lock(&user, &1u32);
+    assert_eq!(at, BASE_TS + CHANGE_DELAY);
+    assert!(client.get_pending_change(&user, &1u32).unwrap().cancel);
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY - 1);
+    assert_eq!(client.try_release_vault(&user, &1u32), Err(Ok(err(VaultError::LockNotMet))));
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY);
+    assert_eq!(client.release_vault(&user, &1u32), 100);
+    assert!(client.get_lock(&user, &1u32).is_none());
+    assert!(client.get_pending_change(&user, &1u32).is_none());
+}
+
+#[test]
+fn test_cancel_on_releasable_lock_rejected() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + 31 * DAY);
+    assert_eq!(client.try_cancel_lock(&user, &1u32), Err(Ok(err(VaultError::NoChange))));
+}
+
+#[test]
+fn test_change_validation() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    assert_eq!(
+        client.try_change_lock(&user, &1u32, &Some(BASE_TS + 30 * DAY), &Some(1_000_i128)),
+        Err(Ok(err(VaultError::NoChange)))
+    );
+    assert_eq!(client.try_change_lock(&user, &1u32, &None, &None), Err(Ok(err(VaultError::InvalidParams))));
+    assert_eq!(client.try_change_lock(&user, &1u32, &Some(BASE_TS), &None), Err(Ok(err(VaultError::TimestampPast))));
+    assert_eq!(client.try_change_lock(&user, &1u32, &None, &Some(0_i128)), Err(Ok(err(VaultError::InvalidParams))));
+    assert_eq!(client.try_change_lock(&user, &2u32, &None, &Some(5_i128)), Err(Ok(err(VaultError::NoLockFound))));
+}
+
+#[test]
+fn test_add_to_lock_keeps_pending_change() {
+    let (env, user) = make_env();
+    let client = locked_client(&env, &user);
+    client.change_lock(&user, &1u32, &Some(BASE_TS + DAY), &Some(1_000_i128));
+    client.add_to_lock(&user, &1u32, &50_i128);
+    assert!(client.get_pending_change(&user, &1u32).is_some());
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().locked_amount, 150);
+}
+
+#[test]
+fn test_change_requires_user_auth() {
+    let env = Env::default();
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS);
+    let user = Address::generate(&env);
+    let id = env.register(TimeVault, (Address::generate(&env),));
+    let client = TimeVaultClient::new(&env, &id);
+    env.mock_all_auths();
+    client.lock_vault(&user, &1u32, &100_i128, &Some(BASE_TS + 30 * DAY), &None);
+    env.set_auths(&[]);
+    assert!(client.try_cancel_lock(&user, &1u32).is_err());
+    assert!(client.try_change_lock(&user, &1u32, &Some(BASE_TS + DAY), &None).is_err());
+}
+
+fn err(e: VaultError) -> soroban_sdk::Error {
+    e.into()
+}
