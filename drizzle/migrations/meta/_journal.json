@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796798448993,
+      "tag": "0000_push_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796798468314,
+      "tag": "0001_vault_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796798513950,
+      "tag": "0002_grant_push_subscriptions_access",
+      "breakpoints": true
+    }
+  ]
+}

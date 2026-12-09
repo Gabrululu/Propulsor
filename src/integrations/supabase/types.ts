@@ -107,6 +107,42 @@ export type Database = {
           },
         ]
       }
+      push_subscriptions: {
+        Row: {
+          auth: string
+          created_at: string
+          endpoint: string
+          id: string
+          p256dh: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          auth: string
+          created_at?: string
+          endpoint: string
+          id?: string
+          p256dh: string
+          user_id: string
+        }
+        Update: {
+          auth?: string
+          created_at?: string
+          endpoint?: string
+          id?: string
+          p256dh?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "push_subscriptions_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users_profile"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       users_profile: {
         Row: {
           created_at: string | null
@@ -119,6 +155,7 @@ export type Database = {
           stellar_funded: boolean | null
           stellar_public_key: string | null
           stellar_secret_encrypted: string | null
+          vault_names: string[] | null
           voice_enabled: boolean | null
         }
         ComputedFields: never
@@ -133,6 +170,7 @@ export type Database = {
           stellar_funded?: boolean | null
           stellar_public_key?: string | null
           stellar_secret_encrypted?: string | null
+          vault_names?: string[] | null
           voice_enabled?: boolean | null
         }
         Update: {
@@ -146,6 +184,7 @@ export type Database = {
           stellar_funded?: boolean | null
           stellar_public_key?: string | null
           stellar_secret_encrypted?: string | null
+          vault_names?: string[] | null
           voice_enabled?: boolean | null
         }
         Relationships: []
