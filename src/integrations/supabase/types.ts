@@ -27,6 +27,7 @@ export type Database = {
           user_id: string | null
           vault_breakdown: Json | null
         }
+        ComputedFields: never
         Insert: {
           amount_usdc?: number | null
           blend_success?: boolean | null
@@ -73,6 +74,7 @@ export type Database = {
           user_id: string | null
           watched_account: string | null
         }
+        ComputedFields: never
         Insert: {
           id?: string
           is_active?: boolean | null
@@ -105,41 +107,6 @@ export type Database = {
           },
         ]
       }
-      push_subscriptions: {
-        Row: {
-          auth: string
-          created_at: string
-          endpoint: string
-          id: string
-          p256dh: string
-          user_id: string
-        }
-        Insert: {
-          auth: string
-          created_at?: string
-          endpoint: string
-          id?: string
-          p256dh: string
-          user_id: string
-        }
-        Update: {
-          auth?: string
-          created_at?: string
-          endpoint?: string
-          id?: string
-          p256dh?: string
-          user_id?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "push_subscriptions_user_id_fkey"
-            columns: ["user_id"]
-            isOneToOne: false
-            referencedRelation: "users_profile"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       users_profile: {
         Row: {
           created_at: string | null
@@ -152,9 +119,9 @@ export type Database = {
           stellar_funded: boolean | null
           stellar_public_key: string | null
           stellar_secret_encrypted: string | null
-          vault_names: string[] | null
           voice_enabled: boolean | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id: string
@@ -166,7 +133,6 @@ export type Database = {
           stellar_funded?: boolean | null
           stellar_public_key?: string | null
           stellar_secret_encrypted?: string | null
-          vault_names?: string[] | null
           voice_enabled?: boolean | null
         }
         Update: {
@@ -180,7 +146,6 @@ export type Database = {
           stellar_funded?: boolean | null
           stellar_public_key?: string | null
           stellar_secret_encrypted?: string | null
-          vault_names?: string[] | null
           voice_enabled?: boolean | null
         }
         Relationships: []
@@ -199,6 +164,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           error_message?: string | null
@@ -244,7 +210,10 @@ export type Database = {
         Args: { p_hash: string; p_user_id: string }
         Returns: undefined
       }
-      get_own_stellar_secret: { Args: never; Returns: string }
+      get_own_stellar_secret: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
       save_onboarding_draft: {
         Args: { p_draft: Json; p_expected_hash?: string; p_user_id: string }
         Returns: undefined
