@@ -3,7 +3,7 @@
 use soroban_sdk::{
     ContractExecutable,
     contract, contractevent, contractimpl, contracttype, contracterror, panic_with_error, symbol_short,
-    Address, BytesN, Env, Symbol,
+    token, Address, BytesN, Env, Symbol,
 };
 
 // ---------------------------------------------------------------------------
@@ -51,6 +51,8 @@ pub struct PendingChange {
 // ---------------------------------------------------------------------------
 
 const ADMIN_KEY: Symbol = symbol_short!("admin");
+/// The USDC token the vault holds while locked (v3). Set once by the admin.
+const TOKEN_KEY: Symbol = symbol_short!("token");
 
 #[contracterror]
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -63,6 +65,8 @@ pub enum VaultError {
     TimestampPast = 6,
     NoPendingChange = 7,
     NoChange      = 8, // the requested conditions equal the current ones
+    NotConfigured = 9, // the token was not set yet
+    TokenAlreadySet = 10,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +133,36 @@ pub struct ChangeDiscarded {
     #[topic]
     pub vault_id: u32,
     pub effective_at: u64,
+}
+
+/// USDC this contract holds for a lock. Kept apart from VaultLock so locks
+/// made before v3 (which hold nothing) still decode; for them it is absent.
+fn escrow_key(env: &Env, user: &Address, vault_id: u32) -> (Symbol, Address, u32) {
+    (Symbol::new(env, "escrow"), user.clone(), vault_id)
+}
+
+fn token_client(env: &Env) -> token::Client<'_> {
+    let token: Address = match env.storage().instance().get(&TOKEN_KEY) {
+        Some(t) => t,
+        None => panic_with_error!(env, VaultError::NotConfigured),
+    };
+    token::Client::new(env, &token)
+}
+
+fn escrowed(env: &Env, user: &Address, vault_id: u32) -> i128 {
+    env.storage().persistent().get(&escrow_key(env, user, vault_id)).unwrap_or(0)
+}
+
+/// Move `amount` of the user's USDC into this contract and record it.
+fn take_into_escrow(env: &Env, user: &Address, vault_id: u32, amount: i128) {
+    token_client(env).transfer(user, &env.current_contract_address(), &amount);
+    let key = escrow_key(env, user, vault_id);
+    let total = match escrowed(env, user, vault_id).checked_add(amount) {
+        Some(v) => v,
+        None => panic_with_error!(env, VaultError::InvalidAmount),
+    };
+    env.storage().persistent().set(&key, &total);
+    env.storage().persistent().extend_ttl(&key, LEDGER_THRESHOLD, LEDGER_EXTEND_TO);
 }
 
 fn lock_key(env: &Env, user: &Address, vault_id: u32) -> (Symbol, Address, u32) {
@@ -230,6 +264,27 @@ impl TimeVault {
         env.storage().instance().extend_ttl(LEDGER_THRESHOLD, LEDGER_EXTEND_TO);
     }
 
+    /// Set the USDC token held while locked. Admin only, once: changing it
+    /// later would strand what was already deposited.
+    pub fn set_token(env: Env, token: Address) {
+        let admin: Address = env.storage().instance().get(&ADMIN_KEY).unwrap();
+        admin.require_auth();
+        if env.storage().instance().has(&TOKEN_KEY) {
+            panic_with_error!(&env, VaultError::TokenAlreadySet);
+        }
+        env.storage().instance().set(&TOKEN_KEY, &token);
+        env.storage().instance().extend_ttl(LEDGER_THRESHOLD, LEDGER_EXTEND_TO);
+    }
+
+    pub fn get_token(env: Env) -> Option<Address> {
+        env.storage().instance().get(&TOKEN_KEY)
+    }
+
+    /// USDC this contract holds for the lock (0 for locks made before v3).
+    pub fn get_escrow(env: Env, user: Address, vault_id: u32) -> i128 {
+        escrowed(&env, &user, vault_id)
+    }
+
     /// Replace this contract's code, keeping its address and data.
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
         let admin: Address = env.storage().instance().get(&ADMIN_KEY).unwrap();
@@ -282,6 +337,8 @@ impl TimeVault {
         };
         // FIX #1 — store_lock extends TTL so the lock survives while the user saves.
         store_lock(&env, &user, vault_id, &lock, &None);
+        // v3 — the locked USDC really leaves the wallet until release.
+        take_into_escrow(&env, &user, vault_id, amount);
 
         Locked { user, vault_id, amount }.publish(&env);
     }
@@ -313,8 +370,15 @@ impl TimeVault {
         let amount = lock.locked_amount;
         // Remove before emitting the event — checks-effects-interactions order.
         // A pending change belongs to this lock and goes with it.
+        let held = escrowed(&env, &user, vault_id);
         env.storage().persistent().remove(&lock_key(&env, &user, vault_id));
         env.storage().persistent().remove(&pending_key(&env, &user, vault_id));
+        env.storage().persistent().remove(&escrow_key(&env, &user, vault_id));
+
+        // Return what the contract holds, after state is cleared.
+        if held > 0 {
+            token_client(&env).transfer(&env.current_contract_address(), &user, &held);
+        }
 
         Released { user, vault_id, amount }.publish(&env);
 
@@ -341,6 +405,7 @@ impl TimeVault {
         // FIX #1 — refresh TTL on every deposit so the lock doesn't expire
         // between the user's periodic contributions.
         store_lock(&env, &user, vault_id, &lock, &pending);
+        take_into_escrow(&env, &user, vault_id, amount);
 
         Added { user, vault_id, amount }.publish(&env);
     }

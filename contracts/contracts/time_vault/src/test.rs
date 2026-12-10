@@ -17,9 +17,25 @@ fn make_env() -> (Env, Address) {
     (env, user)
 }
 
+/// A vault wired to a test USDC; every user from make_env() gets funds.
 fn register(env: &Env) -> TimeVaultClient<'_> {
     let id = env.register(TimeVault, (Address::generate(env),));
-    TimeVaultClient::new(env, &id)
+    let client = TimeVaultClient::new(env, &id);
+    client.set_token(&usdc(env));
+    client
+}
+
+fn usdc(env: &Env) -> Address {
+    env.register_stellar_asset_contract_v2(Address::generate(env)).address()
+}
+
+fn fund(env: &Env, client: &TimeVaultClient, user: &Address, amount: i128) {
+    let token = client.get_token().unwrap();
+    soroban_sdk::token::StellarAssetClient::new(env, &token).mint(user, &amount);
+}
+
+fn balance(env: &Env, client: &TimeVaultClient, who: &Address) -> i128 {
+    soroban_sdk::token::Client::new(env, &client.get_token().unwrap()).balance(who)
 }
 
 // ---------------------------------------------------------------------------
@@ -30,6 +46,7 @@ fn register(env: &Env) -> TimeVaultClient<'_> {
 fn test_lock_by_time_not_yet() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &1u32, &500_000_000_i128, &Some(BASE_TS + 3600), &None);
 
@@ -47,6 +64,7 @@ fn test_lock_by_time_not_yet() {
 fn test_lock_by_time_released() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &1u32, &500_000_000_i128, &Some(BASE_TS + 3600), &None);
 
@@ -67,6 +85,7 @@ fn test_lock_by_time_released() {
 fn test_lock_by_goal_not_met() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &2u32, &100_000_i128, &None, &Some(1_000_000_000_i128));
 
@@ -81,6 +100,7 @@ fn test_lock_by_goal_not_met() {
 fn test_lock_by_goal_met_via_add() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &2u32, &300_000_000_i128, &None, &Some(500_000_000_i128));
 
@@ -103,6 +123,7 @@ fn test_lock_by_goal_met_via_add() {
 fn test_release_before_conditions() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &1u32, &500_000_000_i128, &Some(BASE_TS + 3600), &None);
 
@@ -118,6 +139,7 @@ fn test_release_before_conditions() {
 fn test_no_lock_is_free() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     assert!(client.check_release(&user, &0u32));
 }
 
@@ -130,6 +152,7 @@ fn test_no_lock_is_free() {
 fn test_already_locked() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     client.lock_vault(&user, &1u32, &100_000_i128, &Some(BASE_TS + 100), &None);
     // Second lock on same (user, vault_id) → should panic
@@ -145,6 +168,7 @@ fn test_already_locked() {
 fn test_invalid_params_no_condition() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     client.lock_vault(&user, &0u32, &100_000_i128, &None, &None);
 }
 
@@ -157,6 +181,7 @@ fn test_invalid_params_no_condition() {
 fn test_timestamp_in_past() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     client.lock_vault(&user, &0u32, &100_000_i128, &Some(BASE_TS - 1), &None);
 }
 
@@ -169,6 +194,7 @@ fn test_timestamp_in_past() {
 fn test_goal_amount_zero_rejected() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     // goal = 0 would make the lock immediately releasable — must be rejected.
     client.lock_vault(&user, &2u32, &100_000_i128, &None, &Some(0_i128));
 }
@@ -182,6 +208,7 @@ fn test_goal_amount_zero_rejected() {
 fn test_goal_amount_negative_rejected() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     client.lock_vault(&user, &2u32, &100_000_i128, &None, &Some(-1_i128));
 }
 
@@ -194,6 +221,7 @@ fn test_goal_amount_negative_rejected() {
 fn test_invalid_vault_id_rejected() {
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
     client.lock_vault(&user, &99u32, &100_000_i128, &Some(BASE_TS + 100), &None);
 }
 
@@ -205,6 +233,7 @@ fn test_invalid_vault_id_rejected() {
 fn test_dual_condition_time_unlocks_first() {  // was test 10, now test 13
     let (env, user) = make_env();
     let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
 
     // Goal is enormous; will only be released by time
     client.lock_vault(
@@ -233,6 +262,8 @@ const DAY: u64 = 24 * 60 * 60;
 fn locked_client(env: &Env, user: &Address) -> TimeVaultClient<'static> {
     let id = env.register(TimeVault, (Address::generate(env),));
     let client = TimeVaultClient::new(env, &id);
+    client.set_token(&usdc(env));
+    fund(env, &client, user, 10_000_000_000);
     client.lock_vault(user, &1u32, &100_i128, &Some(BASE_TS + 30 * DAY), &Some(1_000_i128));
     client
 }
@@ -282,8 +313,9 @@ fn test_change_looser_waits_then_applies() {
 #[test]
 fn test_adding_a_condition_is_looser() {
     let (env, user) = make_env();
-    let id = env.register(TimeVault, (Address::generate(&env),));
-    let client = TimeVaultClient::new(&env, &id);
+    let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
+    fund(&env, &client, &user, 100);
     client.lock_vault(&user, &0u32, &100_i128, &None, &Some(1_000_i128));
 
     // A date gives a second way out, even if far away → must wait
@@ -385,9 +417,10 @@ fn test_change_requires_user_auth() {
     let env = Env::default();
     env.ledger().with_mut(|li| li.timestamp = BASE_TS);
     let user = Address::generate(&env);
-    let id = env.register(TimeVault, (Address::generate(&env),));
-    let client = TimeVaultClient::new(&env, &id);
     env.mock_all_auths();
+    let client = register(&env);
+    fund(&env, &client, &user, 10_000_000_000);
+    fund(&env, &client, &user, 100);
     client.lock_vault(&user, &1u32, &100_i128, &Some(BASE_TS + 30 * DAY), &None);
     env.set_auths(&[]);
     assert!(client.try_cancel_lock(&user, &1u32).is_err());
@@ -396,4 +429,123 @@ fn test_change_requires_user_auth() {
 
 fn err(e: VaultError) -> soroban_sdk::Error {
     e.into()
+}
+
+// ---------------------------------------------------------------------------
+// v3 — locked USDC is held by the contract
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_lock_add_release_moves_usdc() {
+    let (env, user) = make_env();
+    let client = register(&env);
+    fund(&env, &client, &user, 1_000);
+
+    client.lock_vault(&user, &1u32, &600_i128, &Some(BASE_TS + DAY), &None);
+    assert_eq!(balance(&env, &client, &user), 400);
+    assert_eq!(balance(&env, &client, &client.address), 600);
+    assert_eq!(client.get_escrow(&user, &1u32), 600);
+
+    client.add_to_lock(&user, &1u32, &150_i128);
+    assert_eq!(balance(&env, &client, &user), 250);
+    assert_eq!(client.get_escrow(&user, &1u32), 750);
+
+    // Not before the date
+    assert_eq!(client.try_release_vault(&user, &1u32), Err(Ok(err(VaultError::LockNotMet))));
+    assert_eq!(balance(&env, &client, &user), 250);
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + DAY);
+    assert_eq!(client.release_vault(&user, &1u32), 750);
+    assert_eq!(balance(&env, &client, &user), 1_000);
+    assert_eq!(balance(&env, &client, &client.address), 0);
+    assert_eq!(client.get_escrow(&user, &1u32), 0);
+}
+
+#[test]
+fn test_lock_without_funds_fails_and_stores_nothing() {
+    let (env, user) = make_env();
+    let client = register(&env);
+    fund(&env, &client, &user, 100);
+    assert!(client.try_lock_vault(&user, &1u32, &500_i128, &Some(BASE_TS + DAY), &None).is_err());
+    assert!(client.get_lock(&user, &1u32).is_none());
+    assert_eq!(balance(&env, &client, &user), 100);
+
+    client.lock_vault(&user, &1u32, &100_i128, &Some(BASE_TS + DAY), &None);
+    assert!(client.try_add_to_lock(&user, &1u32, &1_i128).is_err());
+    assert_eq!(client.get_lock(&user, &1u32).unwrap().locked_amount, 100);
+}
+
+#[test]
+fn test_users_escrows_are_separate() {
+    let (env, user) = make_env();
+    let other = Address::generate(&env);
+    let client = register(&env);
+    fund(&env, &client, &user, 100);
+    fund(&env, &client, &other, 100);
+    client.lock_vault(&user, &1u32, &100_i128, &Some(BASE_TS + DAY), &None);
+    client.lock_vault(&other, &1u32, &100_i128, &Some(BASE_TS + 10 * DAY), &None);
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + DAY);
+    client.release_vault(&user, &1u32);
+    assert_eq!(balance(&env, &client, &user), 100);
+    assert_eq!(balance(&env, &client, &other), 0);
+    assert_eq!(client.get_escrow(&other, &1u32), 100);
+}
+
+#[test]
+fn test_cancelled_lock_returns_usdc_after_wait() {
+    let (env, user) = make_env();
+    let client = register(&env);
+    fund(&env, &client, &user, 300);
+    client.lock_vault(&user, &2u32, &300_i128, &None, &Some(1_000_i128));
+    client.cancel_lock(&user, &2u32);
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + CHANGE_DELAY);
+    client.release_vault(&user, &2u32);
+    assert_eq!(balance(&env, &client, &user), 300);
+}
+
+#[test]
+fn test_token_must_be_set_and_only_once() {
+    let (env, user) = make_env();
+    let id = env.register(TimeVault, (Address::generate(&env),));
+    let client = TimeVaultClient::new(&env, &id);
+    assert_eq!(
+        client.try_lock_vault(&user, &1u32, &1_i128, &Some(BASE_TS + DAY), &None),
+        Err(Ok(err(VaultError::NotConfigured)))
+    );
+    client.set_token(&usdc(&env));
+    assert_eq!(client.try_set_token(&usdc(&env)), Err(Ok(err(VaultError::TokenAlreadySet))));
+}
+
+#[test]
+fn test_set_token_requires_admin() {
+    let env = Env::default();
+    let id = env.register(TimeVault, (Address::generate(&env),));
+    let client = TimeVaultClient::new(&env, &id);
+    assert!(client.try_set_token(&Address::generate(&env)).is_err());
+}
+
+/// A lock made before v3 holds no USDC: it still releases, and returns
+/// only what was added after the upgrade.
+#[test]
+fn test_pre_v3_lock_releases_without_escrow() {
+    let (env, user) = make_env();
+    let client = register(&env);
+    fund(&env, &client, &user, 50);
+    env.as_contract(&client.address, || {
+        let lock = VaultLock {
+            vault_id: 1,
+            locked_amount: 500,
+            unlock_timestamp: Some(BASE_TS + DAY),
+            goal_amount: None,
+            created_at: BASE_TS,
+        };
+        env.storage().persistent().set(&lock_key(&env, &user, 1), &lock);
+    });
+    assert_eq!(client.get_escrow(&user, &1u32), 0);
+    client.add_to_lock(&user, &1u32, &50_i128);
+
+    env.ledger().with_mut(|li| li.timestamp = BASE_TS + DAY);
+    assert_eq!(client.release_vault(&user, &1u32), 550);
+    assert_eq!(balance(&env, &client, &user), 50);
 }

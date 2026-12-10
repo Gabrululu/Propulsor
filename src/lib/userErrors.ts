@@ -28,6 +28,21 @@ export function userError(error: unknown, language: Language = "es"): string {
       "We could not activate your test account after several attempts. Check your connection and try again.",
     ],
     [
+      /LOCK_NOT_ENOUGH_USDC/,
+      "Tu cuenta no tiene ese USDC. Al bloquear, el USDC pasa de tu cuenta al contrato, así que solo puedes bloquear lo que tienes.",
+      "Your account does not have that USDC. Locking moves USDC from your account into the contract, so you can only lock what you have.",
+    ],
+    [
+      /LOCK_NO_USDC_TRUSTLINE/,
+      "Tu cuenta todavía no acepta USDC. Recibe tu primer pago en USDC y vuelve a intentarlo.",
+      "Your account does not accept USDC yet. Receive your first USDC payment and try again.",
+    ],
+    [
+      /LOCK_NOT_CONFIGURED/,
+      "Las bóvedas bloqueadas no están disponibles en este momento. Vuelve a intentarlo más tarde.",
+      "Locked vaults are not available right now. Try again later.",
+    ],
+    [
       /LOCK_NO_CHANGE/,
       "Esas condiciones son las mismas que ya tiene tu bóveda, o ya puedes liberarla sin esperar.",
       "Those are the conditions your vault already has, or you can already release it without waiting.",

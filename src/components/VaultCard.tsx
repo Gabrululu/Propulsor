@@ -17,6 +17,7 @@ interface VaultCardProps {
   onRelease?: () => void;
   onAdd?: () => void;
   onChangeLock?: () => void;
+  escrow?: number;              // USDC held by the contract; undefined = no lock
   pendingChange?: string;       // a relaxation waiting for its 7 days
   onDiscardChange?: () => void;
 }
@@ -43,6 +44,7 @@ const VaultCard = ({
   onRelease,
   onAdd,
   onChangeLock,
+  escrow,
   pendingChange,
   onDiscardChange,
 }: VaultCardProps) => {
@@ -123,6 +125,14 @@ const VaultCard = ({
       {timeRemaining > 0 && locked && (
         <p className="text-xs font-mono text-dimmed mt-2">
           ⏱ {formatTimeRemaining(timeRemaining)}
+        </p>
+      )}
+
+      {escrow !== undefined && (locked || canRelease) && (
+        <p className="text-xs font-mono text-body-muted mt-2">
+          {escrow > 0
+            ? `🔐 $${escrow.toFixed(2)} guardados en el contrato`
+            : "Bloqueo anterior: este dinero sigue en tu cuenta"}
         </p>
       )}
 

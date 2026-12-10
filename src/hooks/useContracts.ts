@@ -28,6 +28,7 @@ import {
   cancelLock,
   discardLockChange,
   getPendingLockChange,
+  getEscrow,
   getLock,
   getTimeRemaining,
   getAgent,
@@ -57,6 +58,10 @@ export function useContracts() {
     getLock: (vaultId: number) => {
       if (!publicKey) return Promise.resolve(null);
       return getLock(publicKey, vaultId);
+    },
+    getEscrow: (vaultId: number) => {
+      if (!publicKey) return Promise.resolve(0n);
+      return getEscrow(publicKey, vaultId);
     },
     getPendingLockChange: (vaultId: number) => {
       if (!publicKey) return Promise.resolve(null);

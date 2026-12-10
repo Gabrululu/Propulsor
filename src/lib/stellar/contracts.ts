@@ -468,8 +468,36 @@ export async function lockVault(
     publicKey,
     signFn,
     onProgress,
-  );
+  ).catch(lockFundsError);
   return txHash;
+}
+
+/**
+ * Since TimeVault v3 a lock moves the USDC into the contract, so the token can
+ * refuse it. SAC #10 = not enough balance, #13 = no trustline; TimeVault #9 =
+ * token not configured.
+ */
+function lockFundsError(err: unknown): never {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = /Error\(Contract, #(\d+)\)/.exec(msg)?.[1];
+  const mapped: Record<string, string> = {
+    "9": "LOCK_NOT_CONFIGURED",
+    "10": "LOCK_NOT_ENOUGH_USDC",
+    "13": "LOCK_NO_USDC_TRUSTLINE",
+  };
+  if (code && mapped[code]) throw new Error(mapped[code]);
+  throw err;
+}
+
+/** USDC the TimeVault contract holds for this lock, in stroops (0 for pre-v3 locks). */
+export async function getEscrow(publicKey: string, vaultId: number): Promise<bigint> {
+  const retval = await simulate(
+    VAULT_CONTRACT_ID,
+    "get_escrow",
+    [addressVal(publicKey), S.nativeToScVal(vaultId, { type: "u32" })],
+    publicKey,
+  );
+  return retval ? BigInt(S.scValToNative(retval) as bigint) : 0n;
 }
 
 /**
@@ -532,7 +560,7 @@ export async function addToLock(
     publicKey,
     signFn,
     onProgress,
-  );
+  ).catch(lockFundsError);
   return txHash;
 }
 

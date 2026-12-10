@@ -160,7 +160,7 @@ $$\text{release} = \begin{cases} \text{true} & \text{if } t \geq t_{\text{unlock
 
 Here *balance* is the lock's own `locked_amount`, not the vault balance: it grows only through `add_to_lock`, so new splits count toward a goal once the user adds them (the Vaults page shows how much is not counted yet and suggests that amount). **Changing a lock (v2).** `change_lock` sets new conditions and `cancel_lock` asks to end the lock. A change that is stricter (later date, higher goal, or dropping one of the conditions, since release needs only one) applies at once. Anything else waits `CHANGE_DELAY` (7 days) as a `PendingChange`: until then the lock keeps its conditions, `discard_change` undoes it, and a new request replaces it. Once the wait is over, every read and write treats the change as applied, so nobody has to call anything for it to take effect. The wait takes the pressure of the moment out of the decision without trapping anyone when life changes. Vaults shows a pending change on the card with a Deshacer button; `isStricterLock` in `src/lib/stellar/contracts.ts` mirrors the contract's rule so the screen says beforehand whether a change is immediate or scheduled.
 
-**Custody.** Neither contract holds tokens. SplitProtocol keeps the per-vault accounting and TimeVault the lock commitment; the USDC stays in the user's own account. The lock is a commitment the app enforces, not an escrow.
+**Custody (v3).** SplitProtocol only keeps per-vault accounting; unlocked vaults stay in the user's own account, ready to spend. A **lock** is a real escrow: `lock_vault` and `add_to_lock` transfer the USDC (Circle's SAC, set once with the admin-only `set_token`) from the user into TimeVault, and `release_vault` sends it back. What the contract holds is recorded apart from the lock (`get_escrow`), so locks made before v3 still decode and release, holding nothing. A lock can only take USDC the wallet really has (SAC errors #10 and #13 surface as clear messages). **Before mainnet:** the contract holds user funds, so it needs an audit, and `upgrade` must sit behind a multisig with a timelock, since whoever controls it could replace the code.
 
 Both contracts require `Address.require_auth()` on every state-changing call, use `checked_add`/`checked_mul` for balance arithmetic (with `overflow-checks = true` in the release profile), extend persistent-storage TTL on every write, and emit events on every state change.
 
@@ -191,7 +191,7 @@ Deployed 2026-11-07 with no admin: a user authorizes one agent with `authorize_a
 | Lab | [View on Stellar Lab](https://lab.stellar.org/r/testnet/contract/CCYDDYWACECSPSKDPALZI6AYNEZRPDPUQNPT23RK6466LWFJKFDGORPP) |
 | Admin (`upgrade` only) | `GCAA2NTZ4UQSNW4RR6BZVXZKOPK3WEXETOSLICUZFGZ6VYI7XTFY42YN` |
 
-v2 deployed 2026-12-09 with `change_lock`, `cancel_lock`, `discard_change` and `get_pending_change`. The admin key of the first deployment (`CCOJ5A4N…`) was lost, so v2 is a new address rather than an upgrade; locks made on the old contract stay there. Built with stellar-cli 30.0.1.
+v2 deployed 2026-12-09 with `change_lock`, `cancel_lock`, `discard_change` and `get_pending_change`. v3 (2026-12-10) is an `upgrade` at the same address that holds locked USDC; token `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. The admin key of the first deployment (`CCOJ5A4N…`) was lost, so v2 is a new address rather than an upgrade; locks made on the old contract stay there. Built with stellar-cli 30.0.1.
 
 ### Testnet Verification
 

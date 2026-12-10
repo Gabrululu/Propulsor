@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { errorMessage } from "@/lib/utils";
 import DashboardLayout from "@/components/DashboardLayout";
 import VaultCard from "@/components/VaultCard";
 import YieldPanel from "@/components/YieldPanel";
@@ -17,6 +16,7 @@ import {
 import { toast } from "@/hooks/use-toast";
 import { userError } from "@/lib/userErrors";
 import { useAuth } from "@/hooks/useAuth";
+import { getRemittanceUsdcBalance } from "@/lib/stellar/yield";
 import PercentageSlider from "@/components/PercentageSlider";
 import { VAULT_META, VAULT_NAME_MAX, saveVaultNames, useVaultNames } from "@/lib/vaults";
 
@@ -32,6 +32,7 @@ interface VaultData {
   goalAmount?: number;
   lockedAmount?: number;
   lock: VaultLock | null;
+  escrow: number;          // USDC the contract holds for the lock (v3)
   pending: PendingLockChange | null;
   timeRemaining: number;
 }
@@ -63,6 +64,8 @@ const Bovedas = () => {
   const [vaults, setVaults] = useState<VaultData[]>(cachedVaults ?? []);
   const [loading, setLoading] = useState(!cachedVaults);
   const [loadError, setLoadError] = useState("");
+  // USDC in the user's account: a lock can only take what is really there
+  const [walletUsdc, setWalletUsdc] = useState<number | null>(null);
 
   // Release modal state
   const [releaseModal, setReleaseModal] = useState<{ vaultId: number; name: string } | null>(null);
@@ -118,11 +121,13 @@ const Bovedas = () => {
     try {
       // One round trip for everything a vault card needs; only locked vaults
       // need a second one to know whether they can be released.
-      const [bals, rules, locks] = await Promise.all([
+      const [bals, rules, locks, wallet] = await Promise.all([
         contracts.getBalances(),
         contracts.getRules(),
         Promise.all(VAULT_META.map((_, i) => contracts.getLock(i))),
+        publicKey ? getRemittanceUsdcBalance(publicKey).catch(() => null) : Promise.resolve(null),
       ]);
+      setWalletUsdc(wallet === null ? null : stroopsToUsdc(wallet));
 
       const vaultList: VaultData[] = await Promise.all(
         VAULT_META.map(async (meta, i) => {
@@ -132,13 +137,14 @@ const Bovedas = () => {
           const pct = ruleEntry?.percentage ?? 0;
 
           const lock = locks[i];
-          const [canRelease, timeRemaining, pending] = lock
+          const [canRelease, timeRemaining, pending, escrow] = lock
             ? await Promise.all([
                 contracts.checkRelease(i),
                 contracts.getTimeRemaining(i),
                 contracts.getPendingLockChange(i),
+                contracts.getEscrow(i),
               ])
-            : [false, 0, null];
+            : [false, 0, null, 0n];
 
           let unlockDate: string | undefined;
           if (lock?.unlock_timestamp) {
@@ -160,6 +166,7 @@ const Bovedas = () => {
             goalAmount: goalUsdc,
             lockedAmount: lock ? stroopsToUsdc(lock.locked_amount) : undefined,
             lock,
+            escrow: stroopsToUsdc(escrow),
             pending,
             timeRemaining,
           };
@@ -191,19 +198,21 @@ const Bovedas = () => {
     setReleasing(true);
     setReleaseError("");
     try {
-      const { txHash, amount } = await contracts.releaseVault(
+      const held = vaults.find((v) => v.vault_id === releaseModal.vaultId)?.escrow ?? 0;
+      const { txHash } = await contracts.releaseVault(
         releaseModal.vaultId,
         isCustodial ? releasePin : undefined
       );
-      const usdcAmt = stroopsToUsdc(amount).toFixed(2);
       const shortHash = `${txHash.slice(0, 8)}...${txHash.slice(-4)}`;
-      toast({ title: `✓ Bóveda liberada · $${usdcAmt} USDC`, description: `Comprobante: ${shortHash}` });
+      toast({
+        title: held > 0 ? `✓ Volvieron $${held.toFixed(2)} USDC a tu cuenta` : "✓ Bóveda liberada",
+        description: `Comprobante: ${shortHash}`,
+      });
       setReleaseModal(null);
       setReleasePin("");
       await loadVaults();
     } catch (err: unknown) {
-      const msg = errorMessage(err);
-      setReleaseError(msg);
+      setReleaseError(userError(err));
     } finally {
       setReleasing(false);
     }
@@ -212,14 +221,19 @@ const Bovedas = () => {
   // ── Lock vault ───────────────────────────────────────────
   const handleLock = async () => {
     if (!lockModal) return;
-    const vaultBalance = vaults.find((v) => v.vault_id === lockModal.vaultId)?.balance ?? 0;
-    if (vaultBalance <= 0) { setLockError("No hay fondos en esta bóveda."); return; }
+    const lockAmount = lockableFunds(lockModal.vaultId);
+    if (lockAmount <= 0) {
+      setLockError((vaults.find((v) => v.vault_id === lockModal.vaultId)?.balance ?? 0) <= 0
+        ? "No hay fondos en esta bóveda."
+        : "Tu cuenta no tiene USDC para bloquear.");
+      return;
+    }
     if (!lockDate && !lockGoal) { setLockError("Debes especificar una fecha o una meta."); return; }
     if (isCustodial && lockPin.length < 4) return;
     setLocking(true);
     setLockError("");
     try {
-      const amount = usdcToStroops(vaultBalance);
+      const amount = usdcToStroops(lockAmount);
       const unlockTs = lockDate ? Math.floor(new Date(lockDate).getTime() / 1000) : null;
       const goalStroops = lockGoal ? usdcToStroops(parseFloat(lockGoal)) : null;
       const txHash = await contracts.lockVault(
@@ -237,8 +251,7 @@ const Bovedas = () => {
       setLockGoal("");
       await loadVaults();
     } catch (err: unknown) {
-      const msg = errorMessage(err);
-      setLockError(msg);
+      setLockError(userError(err));
     } finally {
       setLocking(false);
     }
@@ -246,10 +259,17 @@ const Bovedas = () => {
 
   // ── Add to lock ──────────────────────────────────────────
   // Balance in the vault that the lock does not count yet
+  // Also capped by the USDC really in the account, since it moves to the contract.
   const unlockedFunds = (vaultId: number) => {
     const v = vaults.find((x) => x.vault_id === vaultId);
     if (!v) return 0;
-    return Math.max(0, Math.floor((v.balance - (v.lockedAmount ?? 0)) * 100) / 100);
+    const free = Math.min(v.balance - (v.lockedAmount ?? 0), walletUsdc ?? 0);
+    return Math.max(0, Math.floor(free * 100) / 100);
+  };
+  const lockableFunds = (vaultId: number) => {
+    const v = vaults.find((x) => x.vault_id === vaultId);
+    if (!v) return 0;
+    return Math.max(0, Math.floor(Math.min(v.balance, walletUsdc ?? 0) * 100) / 100);
   };
   const openAddModal = (vaultId: number) => {
     const free = unlockedFunds(vaultId);
@@ -331,8 +351,7 @@ const Bovedas = () => {
       setAddPin("");
       await loadVaults();
     } catch (err: unknown) {
-      const msg = errorMessage(err);
-      setAddError(msg);
+      setAddError(userError(err));
     } finally {
       setAdding(false);
     }
@@ -471,6 +490,7 @@ const Bovedas = () => {
                 balance={v.balance}
                 goalAmount={v.goalAmount}
                 lockedAmount={v.lockedAmount}
+                escrow={v.lock ? v.escrow : undefined}
                 unlockDate={v.unlockDate}
                 isLocked={v.isLocked}
                 canRelease={v.canRelease}
@@ -489,7 +509,8 @@ const Bovedas = () => {
 
         {!loading && (
           <div className="mt-8 max-w-xl">
-            <YieldPanel savingsBalance={vaults.find((v) => v.vault_id === 2)?.balance ?? 0} />
+            {/* What the TimeVault contract holds is no longer in the wallet to deposit */}
+            <YieldPanel savingsBalance={Math.max(0, (vaults.find((v) => v.vault_id === 2)?.balance ?? 0) - (vaults.find((v) => v.vault_id === 2)?.escrow ?? 0))} />
           </div>
         )}
       </div>
@@ -550,6 +571,16 @@ const Bovedas = () => {
             <h3 className="font-bold text-foreground mb-1">Bloquear bóveda</h3>
             <p className="text-body-muted text-xs font-mono mb-5">
               {lockModal.name} · Define una fecha, una meta, o ambas.
+            </p>
+            <p className="text-xs text-foreground mb-5 p-3 rounded-sm bg-deep">
+              🔐 Se moverán <strong>${lockableFunds(lockModal.vaultId).toFixed(2)} USDC</strong> de tu cuenta al contrato de la bóveda.
+              Nadie puede sacarlos antes de que se cumpla la condición, ni tú; si cambias de idea, cancelar tarda 7 días. Vuelven a tu cuenta al liberarla.
+              {(() => {
+                const v = vaults.find((x) => x.vault_id === lockModal.vaultId);
+                return v && walletUsdc !== null && walletUsdc < v.balance
+                  ? ` Tu bóveda marca $${v.balance.toFixed(2)}, pero en tu cuenta hay $${walletUsdc.toFixed(2)}: se bloquea lo que hay.`
+                  : "";
+              })()}
             </p>
 
             {!locking ? (

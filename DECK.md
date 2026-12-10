@@ -50,7 +50,7 @@ Propulsor receives your money, automatically splits it into vaults based on rule
 1. **Money arrives** — a remittance, a payment, income. USDC lands in your Stellar account.
 2. **An autonomous agent detects it instantly** — watching the account 24/7, acting before any external pressure has time to intervene.
 3. **It splits automatically** into named, purpose-built vaults — home, emergency fund, big goal — according to the percentages you chose.
-4. **It gets protected** — every vault can be locked by date, by savings goal, or both. The lock is a commitment recorded on Stellar: the app won't release that vault until the condition is met, which gives you a reason to say "no" under outside pressure. The money stays in your own wallet, so no one else can touch it.
+4. **It gets protected** — every vault can be locked by date, by savings goal, or both. Locking moves the money into a Stellar contract: no one can take it out before the condition is met, not even you under outside pressure. If your plans change, you can cancel, but it takes 7 days, so the decision is never made in a moment of pressure.
 5. **It can earn yield** — the user can put their savings into Blend, DeFindex or XOXNO from the app and withdraw any time, signing each move themselves.
 6. **You can prove you save** — a proof verified on-chain certifies "I have savings ≥ X" or "I saved consistently" with a shareable link, bound to the account and checked against its real vaults. Vault balances are still public on-chain today.
 
